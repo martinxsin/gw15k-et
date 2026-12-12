@@ -71,4 +71,28 @@ class GoodWeParserAndDemoTest {
         assertEquals(25, updated.minSocOnGridPercent)
         assertEquals(15, updated.minSocOffGridPercent)
     }
+
+    @Test
+    fun manualChargingNotReportedActiveWhileBatteryIsDischarging() = runTest {
+        val client = DemoGoodWeClient()
+        val base = client.readSnapshot()
+
+        // Mirrors real GW15K-ET state when battery is discharging (-359 W) in SELF_USE mode
+        val dischargingSnap = base.copy(
+            batterySocPercent = 78,
+            batteryPowerW = 359, // positive = discharging in GoodWe ET
+            batteryMode = BatteryMode.DISCHARGE,
+            operationMode = OperationMode.SELF_USE,
+            fastChargingEnabled = true,
+            fastChargingSoc = 100,
+            fastChargingPowerPercent = 100,
+        )
+        assertFalse(dischargingSnap.isManualChargingActive)
+
+        val chargingSnap = dischargingSnap.copy(
+            batteryPowerW = -4500, // negative = charging
+            batteryMode = BatteryMode.CHARGE,
+        )
+        assertTrue(chargingSnap.isManualChargingActive)
+    }
 }

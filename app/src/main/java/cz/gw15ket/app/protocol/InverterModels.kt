@@ -304,6 +304,9 @@ data class InverterSnapshot(
     val fastChargingEnabled: Boolean,
     val fastChargingSoc: Int,
     val fastChargingPowerPercent: Int,
+    val fastChargingRawValue: Int = if (fastChargingEnabled) 1 else 0,
+    val workModeRawValue: Int = operationMode.code,
+    val minSocOnGridRaw: Int = minSocOnGridPercent,
 ) {
     val isBatteryCharging: Boolean get() = batteryPowerW < -20 || batteryMode == BatteryMode.CHARGE
     val isBatteryDischarging: Boolean get() = batteryPowerW > 20 || batteryMode == BatteryMode.DISCHARGE
@@ -314,7 +317,11 @@ data class InverterSnapshot(
     val gridPowerAbsW: Int get() = abs(gridPowerW)
 
     val isManualChargingActive: Boolean
-        get() = fastChargingEnabled || operationMode == OperationMode.ECO_CHARGE
+        get() = operationMode == OperationMode.ECO_CHARGE ||
+            (fastChargingEnabled && !isBatteryDischarging &&
+                (isBatteryCharging ||
+                    batteryMode == BatteryMode.TO_BE_CHARGED ||
+                    (batteryMode == BatteryMode.STANDBY && batterySocPercent >= fastChargingSoc)))
 
     val activeEcoSlotCount: Int
         get() = ecoSlots.count { it.enabled && !it.isEmpty }

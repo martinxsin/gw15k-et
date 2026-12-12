@@ -72,23 +72,29 @@ class GoodWeUdpClient(
             GoodWeDataParser.readU16(readRegistersLocked(REG_WORK_MODE, 1), 0)
         }.getOrDefault(OperationMode.GENERAL.code)
 
-        val dodOnGrid = runCatching {
+        val minSocOnGridRaw = runCatching {
             GoodWeDataParser.readU16(readRegistersLocked(REG_BAT_DISCHARGE_DEPTH_ONGRID, 1), 0)
-        }.getOrDefault(80)
-        val dodOffGrid = runCatching {
+        }.getOrDefault(20)
+        val minSocOffGridRaw = runCatching {
             GoodWeDataParser.readU16(readRegistersLocked(REG_BAT_DISCHARGE_DEPTH_OFFGRID, 1), 0)
-        }.getOrDefault(90)
+        }.getOrDefault(10)
 
         val ecoSlots = readEcoSlotsLocked(deviceInfo)
 
+        var fastChargingRawValue = 0
         var fastChargingEnabled = false
         var fastChargingSoc = 90
         var fastChargingPower = 50
         if (deviceInfo.hasFastCharging) {
             runCatching {
                 val fcRegs = readRegistersLocked(REG_FAST_CHARGING, 2)
-                fastChargingEnabled = GoodWeDataParser.readU16(fcRegs, 0) != 0
-                fastChargingSoc = GoodWeDataParser.readU16(fcRegs, 2).coerceIn(10, 100)
+                fastChargingRawValue = GoodWeDataParser.readU16(fcRegs, 0)
+                // GoodWe ET fast_charging register is strictly 1 when enabled (0 or other values = disabled)
+                fastChargingEnabled = (fastChargingRawValue == 1)
+                val rawSoc = GoodWeDataParser.readU16(fcRegs, 2)
+                if (rawSoc in 10..100) {
+                    fastChargingSoc = rawSoc
+                }
             }
             runCatching {
                 val fcPowerReg = readRegistersLocked(REG_FAST_CHARGING_POWER, 1)
@@ -148,11 +154,14 @@ class GoodWeUdpClient(
             todayGridExportKwh = running.todayGridExportKwh,
             todayLoadKwh = running.todayLoadKwh,
             ecoSlots = ecoSlots,
-            minSocOnGridPercent = (100 - dodOnGrid).coerceIn(5, 95),
-            minSocOffGridPercent = (100 - dodOffGrid).coerceIn(5, 95),
+            minSocOnGridPercent = minSocOnGridRaw.coerceIn(5, 95),
+            minSocOffGridPercent = minSocOffGridRaw.coerceIn(5, 95),
             fastChargingEnabled = fastChargingEnabled,
             fastChargingSoc = fastChargingSoc,
             fastChargingPowerPercent = fastChargingPower,
+            fastChargingRawValue = fastChargingRawValue,
+            workModeRawValue = workModeRaw,
+            minSocOnGridRaw = minSocOnGridRaw,
         )
     }
 
@@ -190,6 +199,7 @@ class GoodWeUdpClient(
                 writeRegisterLocked(REG_FAST_CHARGING_SOC, safeSoc)
                 runCatching { writeRegisterLocked(REG_FAST_CHARGING_POWER, safePower) }
                 writeRegisterLocked(REG_FAST_CHARGING, 1)
+                delay(800L)
                 true
             }.getOrDefault(false)
             if (fastSucceeded) return@withLock
@@ -236,7 +246,7 @@ class GoodWeUdpClient(
             val targetMode = if (backupSlots.any { it.enabled && !it.isEmpty }) {
                 OperationMode.ECO
             } else {
-                backupMode ?: OperationMode.GENERAL
+                backupMode ?: if (deviceInfo.is745Platform) OperationMode.SELF_USE else OperationMode.GENERAL
             }
             setOperationModeLocked(targetMode)
             savedSlotsBeforeManualCharge = null
@@ -249,7 +259,7 @@ class GoodWeUdpClient(
                 val nextMode = if (slots.drop(1).any { it.enabled && !it.isEmpty }) {
                     OperationMode.ECO
                 } else {
-                    OperationMode.GENERAL
+                    if (deviceInfo.is745Platform) OperationMode.SELF_USE else OperationMode.GENERAL
                 }
                 setOperationModeLocked(nextMode)
             }
@@ -258,11 +268,12 @@ class GoodWeUdpClient(
 
     override suspend fun setMinSocProtection(minSocOnGrid: Int, minSocOffGrid: Int?) = ioMutex.withLock {
         ensureDeviceInfoLocked()
-        val dodOnGrid = (100 - minSocOnGrid.coerceIn(5, 95)).coerceIn(5, 95)
-        writeRegisterLocked(REG_BAT_DISCHARGE_DEPTH_ONGRID, dodOnGrid)
+        // Registers 45356 (BattSOCUnderMin) & 45358 (BattOfflineSOCUnderMin) store Min SoC directly (0..100%)
+        val safeOnGrid = minSocOnGrid.coerceIn(5, 95)
+        writeRegisterLocked(REG_BAT_DISCHARGE_DEPTH_ONGRID, safeOnGrid)
         if (minSocOffGrid != null) {
-            val dodOffGrid = (100 - minSocOffGrid.coerceIn(5, 95)).coerceIn(5, 95)
-            runCatching { writeRegisterLocked(REG_BAT_DISCHARGE_DEPTH_OFFGRID, dodOffGrid) }
+            val safeOffGrid = minSocOffGrid.coerceIn(5, 95)
+            runCatching { writeRegisterLocked(REG_BAT_DISCHARGE_DEPTH_OFFGRID, safeOffGrid) }
         }
     }
 

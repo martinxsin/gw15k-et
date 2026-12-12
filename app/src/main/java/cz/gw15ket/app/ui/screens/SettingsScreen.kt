@@ -432,6 +432,9 @@ fun SettingsScreen(
                         DiagRow("Rychlé nabíjení", if (dev.hasFastCharging) "Podporováno (47545)" else "Fallback přes Eco")
                         DiagRow("DSP Firmware", dev.firmware.ifBlank { "v${dev.dsp1Version}.${dev.dsp2Version}" })
                         DiagRow("ARM Firmware", dev.armFirmware.ifBlank { "v${dev.armVersion}" })
+                        DiagRow("Reg 47000 (Režim)", "${snapshot.workModeRawValue} (${snapshot.operationMode.labelCz.substringBefore(" (")})")
+                        DiagRow("Reg 47545 (FastChg)", "${snapshot.fastChargingRawValue} (SoC ${snapshot.fastChargingSoc} %, výkon ${snapshot.fastChargingPowerPercent} %)")
+                        DiagRow("Reg 45356 (Min. SoC)", "${snapshot.minSocOnGridRaw} % (Off-Grid ${snapshot.minSocOffGridPercent} %)")
                     }
                 }
             }

@@ -159,7 +159,12 @@ fun ScheduleScreen(
                             checked = isEcoModeActive,
                             enabled = !uiState.isWriting,
                             onCheckedChange = { enable ->
-                                onSetOperationMode(if (enable) OperationMode.ECO else OperationMode.GENERAL)
+                                val defaultNonEco = if (snapshot.deviceInfo.is745Platform) {
+                                    OperationMode.SELF_USE
+                                } else {
+                                    OperationMode.GENERAL
+                                }
+                                onSetOperationMode(if (enable) OperationMode.ECO else defaultNonEco)
                             },
                         )
                     }
