@@ -155,8 +155,16 @@ fun DashboardScreen(
         }
 
         item {
+            val updatedAt = uiState.lastSuccessTimeMs?.let { ms ->
+                java.time.Instant.ofEpochMilli(ms)
+                    .atZone(java.time.ZoneId.systemDefault())
+                    .format(java.time.format.DateTimeFormatter.ofPattern("HH:mm:ss"))
+            }
             Text(
-                text = "Čas střídače: ${snapshot.timestamp} • ${snapshot.deviceInfo.displayModel}",
+                text = buildString {
+                    append("Čas střídače: ${snapshot.timestamp} • ${snapshot.deviceInfo.displayModel}")
+                    if (updatedAt != null) append(" • Aktualizováno $updatedAt")
+                },
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(horizontal = 4.dp, vertical = 4.dp),

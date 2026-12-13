@@ -47,6 +47,10 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import cz.gw15ket.app.ui.ConnectionState
 import cz.gw15ket.app.ui.InverterViewModel
 import cz.gw15ket.app.ui.screens.DashboardScreen
+import androidx.compose.runtime.DisposableEffect
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import cz.gw15ket.app.ui.screens.ScheduleScreen
 import cz.gw15ket.app.ui.screens.SettingsScreen
 import cz.gw15ket.app.ui.theme.EnergyColors
@@ -79,6 +83,17 @@ private fun GW15KETApp(viewModel: InverterViewModel) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     var selectedTab by remember { mutableIntStateOf(0) }
     val snackbarHostState = remember { SnackbarHostState() }
+    val lifecycleOwner = LocalLifecycleOwner.current
+
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                viewModel.refreshNow()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
 
     LaunchedEffect(uiState.snackbarMessage) {
         val msg = uiState.snackbarMessage

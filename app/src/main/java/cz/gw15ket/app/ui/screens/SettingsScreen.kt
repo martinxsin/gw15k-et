@@ -440,7 +440,14 @@ fun SettingsScreen(
             }
         }
 
-        item { Spacer(Modifier.height(12.dp)) }
+        item {
+            Text(
+                text = "Verze aplikace: v${cz.gw15ket.app.BuildConfig.VERSION_NAME} (build ${cz.gw15ket.app.BuildConfig.VERSION_CODE})",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(horizontal = 4.dp, vertical = 8.dp),
+            )
+        }
     }
 }
 
