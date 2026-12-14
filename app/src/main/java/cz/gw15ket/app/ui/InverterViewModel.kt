@@ -224,10 +224,14 @@ class InverterViewModel(application: Application) : AndroidViewModel(application
             try {
                 client.saveEcoSlot(slot, activateEcoMode)
                 val snap = client.readSnapshot()
-                val msg = if (slot.isEmpty) {
-                    "Slot ${slot.slotNumber} byl vymazán."
-                } else {
-                    "Slot ${slot.slotNumber} uložen do střídače (${slot.formatTimeRange()})."
+                val msg = when {
+                    slot.isEmpty -> "Slot ${slot.slotNumber} byl vymazán."
+                    activateEcoMode && slot.enabled && snap.isEcoSwitchMissing ->
+                        "Slot ${slot.slotNumber} uložen, ale reg. 47612 zůstal 0 – zkontrolujte Diagnostiku."
+                    activateEcoMode && slot.enabled && snap.ecoModeEnableRawValue == 1 ->
+                        "Slot ${slot.slotNumber} uložen a Eco plánovač aktivován (${slot.formatTimeRange()})."
+                    else ->
+                        "Slot ${slot.slotNumber} uložen do střídače (${slot.formatTimeRange()})."
                 }
                 _uiState.update {
                     it.copy(
@@ -279,11 +283,16 @@ class InverterViewModel(application: Application) : AndroidViewModel(application
             try {
                 client.setOperationMode(mode)
                 val snap = client.readSnapshot()
+                val msg = if (mode == OperationMode.ECO && snap.ecoModeEnableRawValue == 1) {
+                    "Eco režim a hlavní plánovač (47612) jsou zapnuté."
+                } else {
+                    "Režim střídače změněn na: ${mode.labelCz}."
+                }
                 _uiState.update {
                     it.copy(
                         snapshot = snap,
                         isWriting = false,
-                        snackbarMessage = "Režim střídače změněn na: ${mode.labelCz}.",
+                        snackbarMessage = msg,
                     )
                 }
             } catch (ex: Exception) {
@@ -291,6 +300,31 @@ class InverterViewModel(application: Application) : AndroidViewModel(application
                     it.copy(
                         isWriting = false,
                         snackbarMessage = "Změna režimu selhala: ${ex.message}",
+                    )
+                }
+            }
+        }
+    }
+
+    fun syncInverterTime() {
+        val client = activeClient ?: return
+        viewModelScope.launch {
+            _uiState.update { it.copy(isWriting = true) }
+            try {
+                client.syncInverterTime()
+                val snap = client.readSnapshot()
+                _uiState.update {
+                    it.copy(
+                        snapshot = snap,
+                        isWriting = false,
+                        snackbarMessage = "Čas střídače byl synchronizován (${snap.timestamp}).",
+                    )
+                }
+            } catch (ex: Exception) {
+                _uiState.update {
+                    it.copy(
+                        isWriting = false,
+                        snackbarMessage = "Synchronizace času selhala: ${ex.message}",
                     )
                 }
             }

@@ -30,11 +30,13 @@ class DemoGoodWeClient : InverterClient {
         is745Platform = true,
         hasEcoModeV2 = true,
         hasFastCharging = true,
+        hasEcoModeEnableSwitch = true,
     )
 
     private var tick = 0
     private var batterySoc = 42.0
     private var operationMode = OperationMode.ECO
+    private var ecoModeEnableSwitch = true
     private var fastChargingEnabled = false
     private var fastChargingSoc = 90
     private var fastChargingPower = 50
@@ -194,6 +196,10 @@ class DemoGoodWeClient : InverterClient {
             fastChargingEnabled = fastChargingEnabled,
             fastChargingSoc = fastChargingSoc,
             fastChargingPowerPercent = fastChargingPower,
+            ecoModeEnableRawValue = if (ecoModeEnableSwitch) 1 else 0,
+            slot1RawHex = GoodWeDataParser.formatHexWords(
+                EcoModeCodec.encodeV2(ecoSlots[0], is745Platform = true),
+            ),
         )
     }
 
@@ -202,6 +208,7 @@ class DemoGoodWeClient : InverterClient {
         ecoSlots[slot.index.coerceIn(0, 3)] = slot
         if (activateEcoMode && slot.enabled && !slot.isEmpty) {
             operationMode = OperationMode.ECO
+            ecoModeEnableSwitch = true
         }
     }
 
@@ -212,12 +219,14 @@ class DemoGoodWeClient : InverterClient {
         }
         if (activateEcoMode && slots.any { it.enabled && !it.isEmpty }) {
             operationMode = OperationMode.ECO
+            ecoModeEnableSwitch = true
         }
     }
 
     override suspend fun setOperationMode(mode: OperationMode) = mutex.withLock {
         delay(100)
         operationMode = mode
+        ecoModeEnableSwitch = (mode == OperationMode.ECO || mode == OperationMode.ECO_CHARGE || mode == OperationMode.ECO_DISCHARGE)
     }
 
     override suspend fun startManualCharging(powerPercent: Int, targetSoc: Int) = mutex.withLock {
@@ -238,6 +247,10 @@ class DemoGoodWeClient : InverterClient {
         if (minSocOffGrid != null) {
             this.minSocOffGrid = minSocOffGrid.coerceIn(5, 95)
         }
+    }
+
+    override suspend fun syncInverterTime() = mutex.withLock {
+        delay(100)
     }
 
     private fun findActiveSlot(now: LocalDateTime): EcoModeSlot? {

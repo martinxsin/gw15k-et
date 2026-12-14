@@ -15,6 +15,7 @@ data class DeviceInfo(
     val is745Platform: Boolean,
     val hasEcoModeV2: Boolean,
     val hasFastCharging: Boolean,
+    val hasEcoModeEnableSwitch: Boolean = false,
 ) {
     val displayModel: String
         get() = when {
@@ -307,6 +308,8 @@ data class InverterSnapshot(
     val fastChargingRawValue: Int = if (fastChargingEnabled) 1 else 0,
     val workModeRawValue: Int = operationMode.code,
     val minSocOnGridRaw: Int = minSocOnGridPercent,
+    val ecoModeEnableRawValue: Int? = null,
+    val slot1RawHex: String = "",
 ) {
     val isBatteryCharging: Boolean get() = batteryPowerW < -20 || batteryMode == BatteryMode.CHARGE
     val isBatteryDischarging: Boolean get() = batteryPowerW > 20 || batteryMode == BatteryMode.DISCHARGE
@@ -322,6 +325,29 @@ data class InverterSnapshot(
                 (isBatteryCharging ||
                     batteryMode == BatteryMode.TO_BE_CHARGED ||
                     (batteryMode == BatteryMode.STANDBY && batterySocPercent >= fastChargingSoc)))
+
+    /**
+     * On GoodWe platform 745 (GW15K-ET), Eco schedules execute ONLY when both
+     * work_mode (47000) == ECO (3) AND eco_mode_enable (47612) == 1.
+     */
+    val isEcoScheduleEngineActive: Boolean
+        get() {
+            val inEcoOpMode = operationMode == OperationMode.ECO ||
+                operationMode == OperationMode.ECO_CHARGE ||
+                operationMode == OperationMode.ECO_DISCHARGE
+            return if (ecoModeEnableRawValue != null) {
+                inEcoOpMode && ecoModeEnableRawValue == 1
+            } else {
+                inEcoOpMode
+            }
+        }
+
+    /** True when work_mode is ECO (3), but platform-745 global Eco switch (47612) is still 0. */
+    val isEcoSwitchMissing: Boolean
+        get() = (operationMode == OperationMode.ECO ||
+            operationMode == OperationMode.ECO_CHARGE ||
+            operationMode == OperationMode.ECO_DISCHARGE) &&
+            ecoModeEnableRawValue == 0
 
     val activeEcoSlotCount: Int
         get() = ecoSlots.count { it.enabled && !it.isEmpty }

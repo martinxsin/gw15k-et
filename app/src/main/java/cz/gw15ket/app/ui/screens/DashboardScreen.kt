@@ -617,7 +617,7 @@ private fun NightScheduleSummaryCard(
     onOpenSchedule: () -> Unit,
 ) {
     val activeSlots = snapshot.ecoSlots.filter { it.enabled && !it.isEmpty }
-    val ecoActive = snapshot.operationMode.code == 3 || snapshot.operationMode.code == 98
+    val ecoActive = snapshot.isEcoScheduleEngineActive
 
     Card(
         onClick = onOpenSchedule,
@@ -642,10 +642,10 @@ private fun NightScheduleSummaryCard(
                         .size(40.dp)
                         .clip(CircleShape)
                         .background(
-                            if (ecoActive && activeSlots.isNotEmpty()) {
-                                EnergyColors.GridBlue.copy(alpha = 0.16f)
-                            } else {
-                                MaterialTheme.colorScheme.surfaceVariant
+                            when {
+                                snapshot.isEcoSwitchMissing -> EnergyColors.WarningOrange.copy(alpha = 0.16f)
+                                ecoActive && activeSlots.isNotEmpty() -> EnergyColors.GridBlue.copy(alpha = 0.16f)
+                                else -> MaterialTheme.colorScheme.surfaceVariant
                             }
                         ),
                     contentAlignment = Alignment.Center,
@@ -653,10 +653,10 @@ private fun NightScheduleSummaryCard(
                     Icon(
                         imageVector = Icons.Rounded.Schedule,
                         contentDescription = null,
-                        tint = if (ecoActive && activeSlots.isNotEmpty()) {
-                            EnergyColors.GridBlue
-                        } else {
-                            MaterialTheme.colorScheme.onSurfaceVariant
+                        tint = when {
+                            snapshot.isEcoSwitchMissing -> EnergyColors.WarningOrange
+                            ecoActive && activeSlots.isNotEmpty() -> EnergyColors.GridBlue
+                            else -> MaterialTheme.colorScheme.onSurfaceVariant
                         },
                     )
                 }
@@ -668,14 +668,19 @@ private fun NightScheduleSummaryCard(
                         fontWeight = FontWeight.SemiBold,
                     )
                     val subtitle = when {
-                        activeSlots.isEmpty() -> "Žádný časový plán není aktivní • Klepnutím nastavíte"
-                        !ecoActive -> "Uloženo ${activeSlots.size} plánů, ale Eco režim je pozastaven"
-                        else -> activeSlots.joinToString(" • ") { "${it.formatTimeRange()} (${it.targetSoc} %)" }
+                        snapshot.isEcoSwitchMissing ->
+                            "Eco spínač (reg. 47612) je vypnutý • Klepnutím zapnete"
+                        activeSlots.isEmpty() ->
+                            "Žádný časový plán není aktivní • Klepnutím nastavíte"
+                        !ecoActive ->
+                            "Uloženo ${activeSlots.size} plánů, ale Eco režim je pozastaven"
+                        else ->
+                            activeSlots.joinToString(" • ") { "${it.formatTimeRange()} (${it.targetSoc} %)" }
                     }
                     Text(
                         text = subtitle,
                         style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        color = if (snapshot.isEcoSwitchMissing) EnergyColors.WarningOrange else MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
                     )

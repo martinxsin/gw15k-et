@@ -171,6 +171,7 @@ private fun GW15KETApp(viewModel: InverterViewModel) {
                     onSaveSlot = viewModel::saveEcoSlot,
                     onSaveSlots = viewModel::saveEcoSlots,
                     onSetOperationMode = viewModel::setOperationMode,
+                    onSyncTime = viewModel::syncInverterTime,
                 )
                 AppTab.SETTINGS -> SettingsScreen(
                     uiState = uiState,
@@ -179,6 +180,7 @@ private fun GW15KETApp(viewModel: InverterViewModel) {
                     onDiscoverInverters = viewModel::discoverInverters,
                     onSaveMinSoc = viewModel::setMinSocProtection,
                     onSetTheme = viewModel::setTheme,
+                    onSyncTime = viewModel::syncInverterTime,
                 )
             }
         }

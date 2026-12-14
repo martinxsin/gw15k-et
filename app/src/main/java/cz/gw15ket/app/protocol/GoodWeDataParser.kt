@@ -1,11 +1,16 @@
 package cz.gw15ket.app.protocol
 
+import java.time.Duration
+import java.time.LocalDateTime
+import java.time.format.DateTimeFormatter
 import kotlin.math.max
 
 /**
  * Parses binary register blocks returned by GoodWe ET inverters (including GW15K-ET).
  */
 object GoodWeDataParser {
+    private val TIMESTAMP_FORMATTER = DateTimeFormatter.ofPattern("dd.MM.yyyy HH:mm:ss")
+
     private val PLATFORM_745_MODELS = setOf(
         // HV models (includes GW15K-ET / GW20K-ET / GW25K-ET / GW15K-ET-20 G2)
         "ETT", "HTA", "HUB", "AEB", "SPB", "CUB", "EUB", "HEB", "ERB", "BTT", "ETF", "ARB", "URB", "EBR", "NAH",
@@ -27,6 +32,7 @@ object GoodWeDataParser {
         payload: ByteArray,
         hasEcoModeV2: Boolean = true,
         hasFastCharging: Boolean = true,
+        hasEcoModeEnableSwitch: Boolean = false,
     ): DeviceInfo {
         require(payload.size >= 66) { "Device info payload too short: ${payload.size}" }
         val ratedPower = readU16(payload, 2)
@@ -52,6 +58,7 @@ object GoodWeDataParser {
             is745Platform = is745Platform(serial, ratedPower),
             hasEcoModeV2 = hasEcoModeV2,
             hasFastCharging = hasFastCharging,
+            hasEcoModeEnableSwitch = hasEcoModeEnableSwitch,
         )
     }
 
@@ -247,5 +254,38 @@ object GoodWeDataParser {
             .map { it.toInt().toChar() }
             .joinToString("")
             .trim()
+    }
+
+    /**
+     * Encodes a local date/time into the 6-byte payload for GoodWe register 45200 (3 registers).
+     */
+    fun encodeInverterTime(time: LocalDateTime): ByteArray = byteArrayOf(
+        (time.year - 2000).coerceIn(0, 99).toByte(),
+        time.monthValue.toByte(),
+        time.dayOfMonth.toByte(),
+        time.hour.toByte(),
+        time.minute.toByte(),
+        time.second.toByte(),
+    )
+
+    fun parseInverterTimestamp(timestamp: String): LocalDateTime? =
+        runCatching { LocalDateTime.parse(timestamp, TIMESTAMP_FORMATTER) }.getOrNull()
+
+    fun clockDriftMinutes(
+        timestamp: String,
+        referenceNow: LocalDateTime = LocalDateTime.now(),
+    ): Long? {
+        val parsed = parseInverterTimestamp(timestamp) ?: return null
+        return Duration.between(parsed, referenceNow).abs().toMinutes()
+    }
+
+    fun formatHexWords(bytes: ByteArray): String {
+        if (bytes.isEmpty()) return ""
+        val sb = StringBuilder()
+        for (i in bytes.indices) {
+            if (i > 0 && i % 2 == 0) sb.append(' ')
+            sb.append("%02X".format(bytes[i].toInt() and 0xFF))
+        }
+        return sb.toString()
     }
 }

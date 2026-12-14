@@ -62,6 +62,7 @@ fun SettingsScreen(
     onDiscoverInverters: () -> Unit,
     onSaveMinSoc: (onGrid: Int, offGrid: Int) -> Unit,
     onSetTheme: (ThemePreference) -> Unit,
+    onSyncTime: () -> Unit,
 ) {
     var ipText by remember { mutableStateOf(uiState.settings.inverterIp) }
     var portText by remember { mutableStateOf(uiState.settings.inverterPort.toString()) }
@@ -433,8 +434,28 @@ fun SettingsScreen(
                         DiagRow("DSP Firmware", dev.firmware.ifBlank { "v${dev.dsp1Version}.${dev.dsp2Version}" })
                         DiagRow("ARM Firmware", dev.armFirmware.ifBlank { "v${dev.armVersion}" })
                         DiagRow("Reg 47000 (Režim)", "${snapshot.workModeRawValue} (${snapshot.operationMode.labelCz.substringBefore(" (")})")
+                        DiagRow(
+                            "Reg 47612 (Eco spínač)",
+                            when (snapshot.ecoModeEnableRawValue) {
+                                1 -> "1 (ZAP)"
+                                0 -> "0 (VYP)"
+                                null -> "Nepodporováno"
+                                else -> snapshot.ecoModeEnableRawValue.toString()
+                            },
+                        )
+                        DiagRow("Reg 47547 (Slot 1)", snapshot.slot1RawHex.ifBlank { "–" })
                         DiagRow("Reg 47545 (FastChg)", "${snapshot.fastChargingRawValue} (SoC ${snapshot.fastChargingSoc} %, výkon ${snapshot.fastChargingPowerPercent} %)")
                         DiagRow("Reg 45356 (Min. SoC)", "${snapshot.minSocOnGridRaw} % (Off-Grid ${snapshot.minSocOffGridPercent} %)")
+                        DiagRow("Čas střídače (35100)", snapshot.timestamp)
+                        Spacer(Modifier.height(4.dp))
+                        OutlinedButton(
+                            onClick = onSyncTime,
+                            enabled = !uiState.isWriting,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text("Synchronizovat čas střídače s telefonem")
+                        }
                     }
                 }
             }

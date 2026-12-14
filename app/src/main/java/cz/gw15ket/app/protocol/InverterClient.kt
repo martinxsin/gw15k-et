@@ -18,5 +18,7 @@ interface InverterClient {
 
     suspend fun setMinSocProtection(minSocOnGrid: Int, minSocOffGrid: Int? = null)
 
+    suspend fun syncInverterTime()
+
     fun close() {}
 }

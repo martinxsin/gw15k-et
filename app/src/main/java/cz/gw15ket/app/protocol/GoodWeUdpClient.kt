@@ -37,6 +37,7 @@ class GoodWeUdpClient(
         private const val REG_RUNNING_DATA = 0x891C // 35100, 125 regs
         private const val REG_BATTERY_INFO = 0x9088 // 37000, 24 regs
 
+        private const val REG_INVERTER_TIME = 45200 // 3 regs (6 bytes: YY MM DD HH mm ss)
         private const val REG_BAT_DISCHARGE_DEPTH_ONGRID = 45356
         private const val REG_BAT_DISCHARGE_DEPTH_OFFGRID = 45358
         private const val REG_WORK_MODE = 47000
@@ -46,6 +47,11 @@ class GoodWeUdpClient(
         private const val REG_FAST_CHARGING = 47545
         private const val REG_FAST_CHARGING_SOC = 47546
         private const val REG_FAST_CHARGING_POWER = 47603
+
+        // Platform 745 (GW15K-ET / ET 15-30kW / G2) global mode enable switches
+        private const val REG_BACKUP_MODE_ENABLE = 47605
+        private const val REG_SMART_CHARGING_ENABLE = 47609
+        private const val REG_ECO_MODE_ENABLE = 47612
 
         private const val REG_SET_OFFLINE = 0xB997 // 47511 (2 regs: 00010000 online, 00070000 offline)
         private const val REG_CLEAR_BAT_MODE_PARAM = 0xB9AD // 47533
@@ -79,7 +85,15 @@ class GoodWeUdpClient(
             GoodWeDataParser.readU16(readRegistersLocked(REG_BAT_DISCHARGE_DEPTH_OFFGRID, 1), 0)
         }.getOrDefault(10)
 
-        val ecoSlots = readEcoSlotsLocked(deviceInfo)
+        val (ecoSlots, slot1RawHex) = readEcoSlotsWithRawLocked(deviceInfo)
+
+        val ecoModeEnableRawValue: Int? = if (deviceInfo.hasEcoModeEnableSwitch) {
+            runCatching {
+                GoodWeDataParser.readU16(readRegistersLocked(REG_ECO_MODE_ENABLE, 1), 0)
+            }.getOrNull()
+        } else {
+            null
+        }
 
         var fastChargingRawValue = 0
         var fastChargingEnabled = false
@@ -162,6 +176,8 @@ class GoodWeUdpClient(
             fastChargingRawValue = fastChargingRawValue,
             workModeRawValue = workModeRaw,
             minSocOnGridRaw = minSocOnGridRaw,
+            ecoModeEnableRawValue = ecoModeEnableRawValue,
+            slot1RawHex = slot1RawHex,
         )
     }
 
@@ -169,8 +185,9 @@ class GoodWeUdpClient(
         val deviceInfo = ensureDeviceInfoLocked()
         writeEcoSlotLocked(slot, deviceInfo)
         if (activateEcoMode && slot.enabled && !slot.isEmpty) {
-            setOperationModeLocked(OperationMode.ECO)
+            setOperationModeLocked(OperationMode.ECO, deviceInfo)
         }
+        delay(400L)
     }
 
     override suspend fun saveEcoSlots(slots: List<EcoModeSlot>, activateEcoMode: Boolean) = ioMutex.withLock {
@@ -179,13 +196,15 @@ class GoodWeUdpClient(
             writeEcoSlotLocked(slot, deviceInfo)
         }
         if (activateEcoMode && slots.any { it.enabled && !it.isEmpty }) {
-            setOperationModeLocked(OperationMode.ECO)
+            setOperationModeLocked(OperationMode.ECO, deviceInfo)
         }
+        delay(400L)
     }
 
     override suspend fun setOperationMode(mode: OperationMode) = ioMutex.withLock {
-        ensureDeviceInfoLocked()
-        setOperationModeLocked(mode)
+        val deviceInfo = ensureDeviceInfoLocked()
+        setOperationModeLocked(mode, deviceInfo)
+        delay(400L)
     }
 
     override suspend fun startManualCharging(powerPercent: Int, targetSoc: Int) = ioMutex.withLock {
@@ -207,7 +226,7 @@ class GoodWeUdpClient(
 
         // Fallback path: Emulate manual charging via 24/7 Eco Charge in Slot 1, backing up current slots
         if (savedSlotsBeforeManualCharge == null) {
-            savedSlotsBeforeManualCharge = readEcoSlotsLocked(deviceInfo)
+            savedSlotsBeforeManualCharge = readEcoSlotsWithRawLocked(deviceInfo).first
             val currentModeCode = runCatching {
                 GoodWeDataParser.readU16(readRegistersLocked(REG_WORK_MODE, 1), 0)
             }.getOrDefault(OperationMode.GENERAL.code)
@@ -225,7 +244,7 @@ class GoodWeUdpClient(
             val disabledSlot = EcoModeSlot.empty(idx, deviceInfo.is745Platform)
             writeEcoSlotLocked(disabledSlot, deviceInfo)
         }
-        setOperationModeLocked(OperationMode.ECO)
+        setOperationModeLocked(OperationMode.ECO, deviceInfo)
     }
 
     override suspend fun stopManualCharging() = ioMutex.withLock {
@@ -248,12 +267,12 @@ class GoodWeUdpClient(
             } else {
                 backupMode ?: if (deviceInfo.is745Platform) OperationMode.SELF_USE else OperationMode.GENERAL
             }
-            setOperationModeLocked(targetMode)
+            setOperationModeLocked(targetMode, deviceInfo)
             savedSlotsBeforeManualCharge = null
             savedModeBeforeManualCharge = null
         } else {
             // Check if Slot 1 is currently a 24/7 Eco Charge slot (e.g. started from another session)
-            val slots = readEcoSlotsLocked(deviceInfo)
+            val slots = readEcoSlotsWithRawLocked(deviceInfo).first
             if (slots.firstOrNull()?.is24x7Charge() == true) {
                 writeEcoSlotLocked(EcoModeSlot.empty(0, deviceInfo.is745Platform), deviceInfo)
                 val nextMode = if (slots.drop(1).any { it.enabled && !it.isEmpty }) {
@@ -261,7 +280,7 @@ class GoodWeUdpClient(
                 } else {
                     if (deviceInfo.is745Platform) OperationMode.SELF_USE else OperationMode.GENERAL
                 }
-                setOperationModeLocked(nextMode)
+                setOperationModeLocked(nextMode, deviceInfo)
             }
         }
     }
@@ -275,6 +294,13 @@ class GoodWeUdpClient(
             val safeOffGrid = minSocOffGrid.coerceIn(5, 95)
             runCatching { writeRegisterLocked(REG_BAT_DISCHARGE_DEPTH_OFFGRID, safeOffGrid) }
         }
+    }
+
+    override suspend fun syncInverterTime() = ioMutex.withLock {
+        ensureDeviceInfoLocked()
+        val payload = GoodWeDataParser.encodeInverterTime(java.time.LocalDateTime.now())
+        writeMultiRegistersLocked(REG_INVERTER_TIME, payload)
+        delay(400L)
     }
 
     private suspend fun ensureDeviceInfoLocked(): DeviceInfo {
@@ -299,27 +325,41 @@ class GoodWeUdpClient(
             false
         }
 
+        // Probe platform 745 global Eco Mode switch register 47612 (required on GW15K-ET!)
+        val hasEcoModeEnableSwitch = try {
+            readRegistersLocked(REG_ECO_MODE_ENABLE, 1)
+            true
+        } catch (_: Exception) {
+            false
+        }
+
         val info = GoodWeDataParser.parseDeviceInfo(
             payload = payload,
             hasEcoModeV2 = hasEcoV2,
             hasFastCharging = hasFastCharging,
+            hasEcoModeEnableSwitch = hasEcoModeEnableSwitch,
         )
         cachedDeviceInfo = info
         return info
     }
 
-    private suspend fun readEcoSlotsLocked(deviceInfo: DeviceInfo): List<EcoModeSlot> {
+    private suspend fun readEcoSlotsWithRawLocked(deviceInfo: DeviceInfo): Pair<List<EcoModeSlot>, String> {
         val offsets = if (deviceInfo.hasEcoModeV2) EcoModeCodec.V2_SLOT_OFFSETS else EcoModeCodec.V1_SLOT_OFFSETS
         val regCount = if (deviceInfo.hasEcoModeV2) 6 else 4
+        var slot1Hex = ""
 
-        return (0..3).map { index ->
+        val slots = (0..3).map { index ->
             runCatching {
                 val raw = readRegistersLocked(offsets[index], regCount)
+                if (index == 0) {
+                    slot1Hex = GoodWeDataParser.formatHexWords(raw)
+                }
                 EcoModeCodec.decodeSlot(index, raw, deviceInfo.hasEcoModeV2, deviceInfo.is745Platform)
             }.getOrElse {
                 EcoModeSlot.empty(index, deviceInfo.is745Platform)
             }
         }
+        return slots to slot1Hex
     }
 
     private suspend fun writeEcoSlotLocked(slot: EcoModeSlot, deviceInfo: DeviceInfo) {
@@ -328,15 +368,17 @@ class GoodWeUdpClient(
         writeMultiRegistersLocked(offsets[slot.index.coerceIn(0, 3)], payload)
     }
 
-    private suspend fun setOperationModeLocked(mode: OperationMode) {
+    private suspend fun setOperationModeLocked(mode: OperationMode, deviceInfo: DeviceInfo) {
         when (mode) {
             OperationMode.GENERAL -> {
                 writeRegisterLocked(REG_WORK_MODE, 0)
                 setOfflineLocked(false)
                 clearBatteryModeParamLocked()
+                disableModeSwitchesLocked(deviceInfo)
             }
             OperationMode.OFF_GRID -> {
                 writeRegisterLocked(REG_WORK_MODE, 1)
+                disableModeSwitchesLocked(deviceInfo)
                 setOfflineLocked(true)
                 runCatching { writeRegisterLocked(REG_BACKUP_SUPPLY, 1) }
                 runCatching { writeRegisterLocked(REG_COLD_START, 4) }
@@ -346,21 +388,44 @@ class GoodWeUdpClient(
                 writeRegisterLocked(REG_WORK_MODE, 2)
                 setOfflineLocked(false)
                 clearBatteryModeParamLocked()
+                disableModeSwitchesLocked(deviceInfo)
+                if (deviceInfo.hasEcoModeEnableSwitch || deviceInfo.is745Platform) {
+                    runCatching { writeRegisterLocked(REG_BACKUP_MODE_ENABLE, 1) }
+                }
             }
             OperationMode.ECO, OperationMode.ECO_CHARGE, OperationMode.ECO_DISCHARGE -> {
                 writeRegisterLocked(REG_WORK_MODE, 3)
                 setOfflineLocked(false)
+                if (deviceInfo.hasEcoModeEnableSwitch || deviceInfo.is745Platform) {
+                    runCatching { writeRegisterLocked(REG_BACKUP_MODE_ENABLE, 0) }
+                    runCatching { writeRegisterLocked(REG_SMART_CHARGING_ENABLE, 0) }
+                    if (deviceInfo.hasEcoModeEnableSwitch) {
+                        writeRegisterLocked(REG_ECO_MODE_ENABLE, 1)
+                    } else {
+                        runCatching { writeRegisterLocked(REG_ECO_MODE_ENABLE, 1) }
+                    }
+                }
             }
             OperationMode.PEAK_SHAVING -> {
                 writeRegisterLocked(REG_WORK_MODE, 4)
                 setOfflineLocked(false)
                 clearBatteryModeParamLocked()
+                disableModeSwitchesLocked(deviceInfo)
             }
             OperationMode.SELF_USE -> {
                 writeRegisterLocked(REG_WORK_MODE, 5)
                 setOfflineLocked(false)
                 clearBatteryModeParamLocked()
+                disableModeSwitchesLocked(deviceInfo)
             }
+        }
+    }
+
+    private suspend fun disableModeSwitchesLocked(deviceInfo: DeviceInfo) {
+        if (deviceInfo.hasEcoModeEnableSwitch || deviceInfo.is745Platform) {
+            runCatching { writeRegisterLocked(REG_BACKUP_MODE_ENABLE, 0) }
+            runCatching { writeRegisterLocked(REG_SMART_CHARGING_ENABLE, 0) }
+            runCatching { writeRegisterLocked(REG_ECO_MODE_ENABLE, 0) }
         }
     }
 

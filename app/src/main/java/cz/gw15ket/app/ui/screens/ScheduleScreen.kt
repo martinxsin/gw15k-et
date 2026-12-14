@@ -62,6 +62,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import cz.gw15ket.app.protocol.EcoModeSlot
+import cz.gw15ket.app.protocol.GoodWeDataParser
 import cz.gw15ket.app.protocol.GoodWeDays
 import cz.gw15ket.app.protocol.OperationMode
 import cz.gw15ket.app.protocol.SlotMode
@@ -76,6 +77,7 @@ fun ScheduleScreen(
     onSaveSlot: (EcoModeSlot, Boolean) -> Unit,
     onSaveSlots: (List<EcoModeSlot>, Boolean, String) -> Unit,
     onSetOperationMode: (OperationMode) -> Unit,
+    onSyncTime: () -> Unit,
 ) {
     val snapshot = uiState.snapshot
     var editingSlot by remember { mutableStateOf<EcoModeSlot?>(null) }
@@ -96,10 +98,10 @@ fun ScheduleScreen(
         return
     }
 
-    val isEcoModeActive = snapshot.operationMode == OperationMode.ECO ||
-        snapshot.operationMode == OperationMode.ECO_CHARGE ||
-        snapshot.operationMode == OperationMode.ECO_DISCHARGE
+    val isEcoModeActive = snapshot.isEcoScheduleEngineActive
     val hasAnyEnabledSlot = snapshot.ecoSlots.any { it.enabled && !it.isEmpty }
+    val clockDriftMinutes = GoodWeDataParser.clockDriftMinutes(snapshot.timestamp)
+    val hasClockDrift = clockDriftMinutes == null || clockDriftMinutes >= 3L
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -145,13 +147,24 @@ fun ScheduleScreen(
                                     fontWeight = FontWeight.SemiBold,
                                 )
                                 Text(
-                                    text = if (isEcoModeActive) {
-                                        "Aktivní přímo v paměti GW15K-ET"
-                                    } else {
-                                        "Pozastaveno – střídač je v režimu ${snapshot.operationMode.labelCz.substringBefore(" (")}"
+                                    text = when {
+                                        isEcoModeActive -> buildString {
+                                            append("Aktivní přímo v paměti GW15K-ET")
+                                            if (snapshot.ecoModeEnableRawValue == 1) {
+                                                append(" (reg. 47612 = ZAP)")
+                                            }
+                                        }
+                                        snapshot.isEcoSwitchMissing ->
+                                            "Hlavní Eco spínač (reg. 47612) je VYPNUTÝ"
+                                        else ->
+                                            "Pozastaveno – střídač je v režimu ${snapshot.operationMode.labelCz.substringBefore(" (")}"
                                     },
                                     style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    color = if (snapshot.isEcoSwitchMissing) {
+                                        EnergyColors.WarningOrange
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                    },
                                 )
                             }
                         }
@@ -167,6 +180,30 @@ fun ScheduleScreen(
                                 onSetOperationMode(if (enable) OperationMode.ECO else defaultNonEco)
                             },
                         )
+                    }
+
+                    if (snapshot.isEcoSwitchMissing) {
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = EnergyColors.WarningOrange.copy(alpha = 0.16f),
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.WarningAmber,
+                                    contentDescription = null,
+                                    tint = EnergyColors.WarningOrange,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                                Spacer(Modifier.width(8.dp))
+                                Text(
+                                    text = "Na platformě GW15K-ET je nutné mít zapnutý i globální spínač Eco (reg. 47612), jinak střídač uložený plán nespustí. Zapněte přepínač výše nebo uložte slot.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                )
+                            }
+                        }
                     }
 
                     Surface(
@@ -189,6 +226,52 @@ fun ScheduleScreen(
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
+                        }
+                    }
+                }
+            }
+        }
+
+        // Clock Drift Warning Card (if inverter internal clock differs by >= 3 min)
+        if (hasClockDrift) {
+            item {
+                Card(
+                    shape = RoundedCornerShape(18.dp),
+                    colors = CardDefaults.cardColors(
+                        containerColor = EnergyColors.WarningOrange.copy(alpha = 0.14f),
+                    ),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column(
+                        modifier = Modifier.padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(
+                                imageVector = Icons.Rounded.WarningAmber,
+                                contentDescription = null,
+                                tint = EnergyColors.WarningOrange,
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                text = "Hodiny střídače se liší od telefonu",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                        }
+                        Text(
+                            text = "Střídač hlásí čas ${snapshot.timestamp}" +
+                                (if (clockDriftMinutes != null) " (odchylka cca $clockDriftMinutes min)" else "") +
+                                ". Noční plán se spouští podle hodin ve střídači.",
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                        Button(
+                            onClick = onSyncTime,
+                            enabled = !uiState.isWriting,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text("Synchronizovat čas střídače s telefonem")
                         }
                     }
                 }
@@ -252,13 +335,33 @@ fun ScheduleScreen(
         }
 
         item {
-            Text(
-                text = "Protokol plánování: ${if (snapshot.deviceInfo.hasEcoModeV2) "Eco Mode V2 (s cílovým % SoC)" else "Eco Mode V1"}" +
-                    if (snapshot.deviceInfo.is745Platform) " • Platforma 745 (GW15K-ET)" else "",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(horizontal = 4.dp),
-            )
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 4.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Čas střídače: ${snapshot.timestamp}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Text(
+                        text = "Protokol: ${if (snapshot.deviceInfo.hasEcoModeV2) "Eco Mode V2 (SoC)" else "Eco Mode V1"}" +
+                            if (snapshot.deviceInfo.is745Platform) " • Platforma 745" else "",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                TextButton(
+                    onClick = onSyncTime,
+                    enabled = !uiState.isWriting,
+                ) {
+                    Text("Synchr. čas")
+                }
+            }
         }
     }
 

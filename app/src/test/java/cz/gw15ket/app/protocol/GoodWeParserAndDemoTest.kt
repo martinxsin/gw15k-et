@@ -95,4 +95,62 @@ class GoodWeParserAndDemoTest {
         )
         assertTrue(chargingSnap.isManualChargingActive)
     }
+
+    @Test
+    fun ecoScheduleEngineRequiresRegister47612OnPlatform745() = runTest {
+        val client = DemoGoodWeClient()
+        val base = client.readSnapshot()
+
+        // work_mode = ECO (3), but reg 47612 = 0 -> schedule engine is OFF (the exact GW15K-ET bug!)
+        val missingSwitch = base.copy(
+            operationMode = OperationMode.ECO,
+            ecoModeEnableRawValue = 0,
+        )
+        assertFalse(missingSwitch.isEcoScheduleEngineActive)
+        assertTrue(missingSwitch.isEcoSwitchMissing)
+
+        // work_mode = ECO (3) AND reg 47612 = 1 -> schedule engine is ACTIVE
+        val active745 = base.copy(
+            operationMode = OperationMode.ECO,
+            ecoModeEnableRawValue = 1,
+        )
+        assertTrue(active745.isEcoScheduleEngineActive)
+        assertFalse(active745.isEcoSwitchMissing)
+
+        // Legacy platform 205 inverter (reg 47612 unsupported / null) -> work_mode = ECO alone suffices
+        val legacy205 = base.copy(
+            operationMode = OperationMode.ECO,
+            ecoModeEnableRawValue = null,
+        )
+        assertTrue(legacy205.isEcoScheduleEngineActive)
+        assertFalse(legacy205.isEcoSwitchMissing)
+
+        // SELF_USE with 47612 = 0 -> not active and not flagged as missing switch
+        val selfUse = base.copy(
+            operationMode = OperationMode.SELF_USE,
+            ecoModeEnableRawValue = 0,
+        )
+        assertFalse(selfUse.isEcoScheduleEngineActive)
+        assertFalse(selfUse.isEcoSwitchMissing)
+    }
+
+    @Test
+    fun inverterTimeEncodingAndClockDriftWorkCorrectly() {
+        val dt = java.time.LocalDateTime.of(2026, 12, 14, 1, 30, 45)
+        val encoded = GoodWeDataParser.encodeInverterTime(dt)
+        assertEquals(6, encoded.size)
+        assertEquals(26, encoded[0].toInt() and 0xFF)
+        assertEquals(12, encoded[1].toInt() and 0xFF)
+        assertEquals(14, encoded[2].toInt() and 0xFF)
+        assertEquals(1, encoded[3].toInt() and 0xFF)
+        assertEquals(30, encoded[4].toInt() and 0xFF)
+        assertEquals(45, encoded[5].toInt() and 0xFF)
+
+        assertEquals(0L, GoodWeDataParser.clockDriftMinutes("14.12.2026 01:30:45", dt))
+        assertEquals(60L, GoodWeDataParser.clockDriftMinutes("14.12.2026 00:30:45", dt))
+        assertEquals(null, GoodWeDataParser.clockDriftMinutes("00.00.2000 00:00:00", dt))
+
+        val hex = GoodWeDataParser.formatHexWords(byteArrayOf(0x01, 0x00, 0x05, 0x00, 0xF9.toByte(), 0x7F))
+        assertEquals("0100 0500 F97F", hex)
+    }
 }
