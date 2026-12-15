@@ -618,6 +618,7 @@ private fun NightScheduleSummaryCard(
 ) {
     val activeSlots = snapshot.ecoSlots.filter { it.enabled && !it.isEmpty }
     val ecoActive = snapshot.isEcoScheduleEngineActive
+    val needsWarning = snapshot.isEcoSwitchMissing || snapshot.hasLegacyFormatSlotOn745
 
     Card(
         onClick = onOpenSchedule,
@@ -643,7 +644,7 @@ private fun NightScheduleSummaryCard(
                         .clip(CircleShape)
                         .background(
                             when {
-                                snapshot.isEcoSwitchMissing -> EnergyColors.WarningOrange.copy(alpha = 0.16f)
+                                needsWarning -> EnergyColors.WarningOrange.copy(alpha = 0.16f)
                                 ecoActive && activeSlots.isNotEmpty() -> EnergyColors.GridBlue.copy(alpha = 0.16f)
                                 else -> MaterialTheme.colorScheme.surfaceVariant
                             }
@@ -654,7 +655,7 @@ private fun NightScheduleSummaryCard(
                         imageVector = Icons.Rounded.Schedule,
                         contentDescription = null,
                         tint = when {
-                            snapshot.isEcoSwitchMissing -> EnergyColors.WarningOrange
+                            needsWarning -> EnergyColors.WarningOrange
                             ecoActive && activeSlots.isNotEmpty() -> EnergyColors.GridBlue
                             else -> MaterialTheme.colorScheme.onSurfaceVariant
                         },
@@ -668,6 +669,8 @@ private fun NightScheduleSummaryCard(
                         fontWeight = FontWeight.SemiBold,
                     )
                     val subtitle = when {
+                        snapshot.hasLegacyFormatSlotOn745 ->
+                            "Plán má starý formát (FF/0000) • Klepnutím opravíte pro GW15K-ET"
                         snapshot.isEcoSwitchMissing ->
                             "Eco spínač (reg. 47612) je vypnutý • Klepnutím zapnete"
                         activeSlots.isEmpty() ->
@@ -680,7 +683,7 @@ private fun NightScheduleSummaryCard(
                     Text(
                         text = subtitle,
                         style = MaterialTheme.typography.bodySmall,
-                        color = if (snapshot.isEcoSwitchMissing) EnergyColors.WarningOrange else MaterialTheme.colorScheme.onSurfaceVariant,
+                        color = if (needsWarning) EnergyColors.WarningOrange else MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
                     )

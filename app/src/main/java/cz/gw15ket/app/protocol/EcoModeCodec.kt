@@ -25,6 +25,7 @@ object EcoModeCodec {
         val dayBits = bytes[5].toInt() and 0x7F
         val rawPower = ((bytes[6].toInt() shl 8) or (bytes[7].toInt() and 0xFF)).toShort().toInt()
         val rawSoc = ((bytes[8].toInt() shl 8) or (bytes[9].toInt() and 0xFF)).toShort().toInt()
+        val monthBits = ((bytes[10].toInt() and 0xFF) shl 8) or (bytes[11].toInt() and 0xFF)
 
         val detectedType = ScheduleType.detect(onOffSigned)
         val effectiveType = when {
@@ -38,7 +39,7 @@ object EcoModeCodec {
             startH !in 0..23 || endH !in 0..23 || startM !in 0..59 || endM !in 0..59
 
         if (isUnset) {
-            return EcoModeSlot.empty(index, is745Platform).copy(scheduleType = effectiveType)
+            return EcoModeSlot.empty(index, is745Platform)
         }
 
         val enabled = ScheduleType.isEnabledByte(onOffSigned)
@@ -60,16 +61,14 @@ object EcoModeCodec {
             targetSoc = soc,
             scheduleType = effectiveType,
             isEmpty = false,
+            monthBits = monthBits,
         )
     }
 
     fun encodeV2(slot: EcoModeSlot, is745Platform: Boolean): ByteArray {
-        val type = when {
-            slot.scheduleType == ScheduleType.ECO_MODE || slot.scheduleType == ScheduleType.ECO_MODE_745 ->
-                slot.scheduleType
-            is745Platform -> ScheduleType.ECO_MODE_745
-            else -> ScheduleType.ECO_MODE
-        }
+        // Platform 745 (GW15K-ET) MUST always write ECO_MODE_745 (0xF9/0x06, 10x power, 0x0FFF months).
+        // Never keep a stale ScheduleType.ECO_MODE read from an uninitialized or legacy slot.
+        val type = if (is745Platform) ScheduleType.ECO_MODE_745 else ScheduleType.ECO_MODE
 
         if (slot.isEmpty) {
             return encodeV2Off(type)

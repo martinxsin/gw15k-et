@@ -188,8 +188,12 @@ data class EcoModeSlot(
     val targetSoc: Int, // 10..100 (used in EcoMode V2)
     val scheduleType: ScheduleType = ScheduleType.ECO_MODE_745,
     val isEmpty: Boolean = false,
+    val monthBits: Int = if (scheduleType == ScheduleType.ECO_MODE_745) 0x0FFF else 0x0000,
 ) {
     val slotNumber: Int get() = index + 1
+
+    fun needsPlatform745FormatFix(is745Platform: Boolean): Boolean =
+        is745Platform && !isEmpty && (scheduleType != ScheduleType.ECO_MODE_745 || (monthBits and 0x0FFF) == 0)
 
     fun formatTimeRange(): String =
         "%02d:%02d – %02d:%02d".format(startHour, startMinute, endHour, endMinute)
@@ -348,6 +352,10 @@ data class InverterSnapshot(
             operationMode == OperationMode.ECO_CHARGE ||
             operationMode == OperationMode.ECO_DISCHARGE) &&
             ecoModeEnableRawValue == 0
+
+    /** True when any non-empty slot on a platform-745 inverter still uses legacy 205 encoding (0xFF / months 0x0000). */
+    val hasLegacyFormatSlotOn745: Boolean
+        get() = ecoSlots.any { it.needsPlatform745FormatFix(deviceInfo.is745Platform) }
 
     val activeEcoSlotCount: Int
         get() = ecoSlots.count { it.enabled && !it.isEmpty }

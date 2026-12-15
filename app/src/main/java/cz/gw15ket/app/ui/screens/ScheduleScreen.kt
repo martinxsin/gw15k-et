@@ -232,6 +232,59 @@ fun ScheduleScreen(
             }
         }
 
+        // Legacy 205-format slot warning on Platform 745 (GW15K-ET)
+        if (snapshot.hasLegacyFormatSlotOn745) {
+            item {
+                Card(
+                    shape = RoundedCornerShape(18.dp),
+                    colors = CardDefaults.cardColors(
+                        containerColor = EnergyColors.WarningOrange.copy(alpha = 0.16f),
+                    ),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column(
+                        modifier = Modifier.padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(
+                                imageVector = Icons.Rounded.WarningAmber,
+                                contentDescription = null,
+                                tint = EnergyColors.WarningOrange,
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                text = "Plán ve střídači je ve starém formátu",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                        }
+                        Text(
+                            text = "Uložený slot používá staré kódování (příznak FF a měsíce 0000), které GW15K-ET (platforma 745) nespustí. Jedním klepnutím jej přepíšete do správného formátu (F9, 10× výkon, měsíce 0FFF).",
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                        Button(
+                            onClick = {
+                                val slotsToFix = snapshot.ecoSlots.filter {
+                                    it.needsPlatform745FormatFix(snapshot.deviceInfo.is745Platform)
+                                }
+                                onSaveSlots(
+                                    slotsToFix,
+                                    true,
+                                    "Plány přepsány do správného formátu GW15K-ET (745) a aktivovány.",
+                                )
+                            },
+                            enabled = !uiState.isWriting,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text("Opravit a přepsat plány pro GW15K-ET")
+                        }
+                    }
+                }
+            }
+        }
+
         // Clock Drift Warning Card (if inverter internal clock differs by >= 3 min)
         if (hasClockDrift) {
             item {

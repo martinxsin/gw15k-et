@@ -111,4 +111,45 @@ class EcoModeCodecTest {
         assertEquals("So–Ne (víkend)", GoodWeDays.formatCzech(GoodWeDays.WEEKEND))
         assertEquals("Po, St, Pá", GoodWeDays.formatCzech(GoodWeDays.MON or GoodWeDays.WED or GoodWeDays.FRI))
     }
+
+    @Test
+    fun legacy205SlotOnPlatform745IsDetectedAndReencodedTo745Format() {
+        // Exact raw Slot 1 bytes captured from real GW15K-ET (9015KETT231W0256):
+        // 02:55 - 04:55, on_off=0xFF (-1, legacy 205), days=0x7F, power=-50 (0xFFCE), soc=100 (0x0064), months=0x0000
+        val legacyBytes = byteArrayOf(
+            0x02, 0x37, 0x04, 0x37,
+            0xFF.toByte(), 0x7F,
+            0xFF.toByte(), 0xCE.toByte(),
+            0x00, 0x64,
+            0x00, 0x00,
+        )
+
+        val decoded = EcoModeCodec.decodeV2(0, legacyBytes, is745Platform = true)
+        assertTrue(decoded.enabled)
+        assertEquals(2, decoded.startHour)
+        assertEquals(55, decoded.startMinute)
+        assertEquals(4, decoded.endHour)
+        assertEquals(55, decoded.endMinute)
+        assertEquals(50, decoded.powerPercent)
+        assertEquals(100, decoded.targetSoc)
+        assertEquals(0x0000, decoded.monthBits)
+        assertTrue(decoded.needsPlatform745FormatFix(is745Platform = true))
+
+        // Re-encoding on platform 745 MUST produce ECO_MODE_745: 0xF9, -500 (0xFE0C), months 0x0FFF!
+        val fixedBytes = EcoModeCodec.encodeV2(decoded, is745Platform = true)
+        assertEquals("02370437f97ffe0c00640fff", fixedBytes.toHex())
+
+        val fixedDecoded = EcoModeCodec.decodeV2(0, fixedBytes, is745Platform = true)
+        assertFalse(fixedDecoded.needsPlatform745FormatFix(is745Platform = true))
+        assertEquals(ScheduleType.ECO_MODE_745, fixedDecoded.scheduleType)
+        assertEquals(0x0FFF, fixedDecoded.monthBits)
+        assertEquals(50, fixedDecoded.powerPercent)
+        assertEquals(100, fixedDecoded.targetSoc)
+
+        // Unset/zeroed slot on platform 745 must NOT inherit ScheduleType.ECO_MODE
+        val unsetZeroed = byteArrayOf(0x30, 0x00, 0x30, 0x00, 0x00, 0x00, 0x00, 0x64, 0x00, 0x64, 0x00, 0x00)
+        val unsetDecoded = EcoModeCodec.decodeV2(1, unsetZeroed, is745Platform = true)
+        assertTrue(unsetDecoded.isEmpty)
+        assertEquals(ScheduleType.ECO_MODE_745, unsetDecoded.scheduleType)
+    }
 }
