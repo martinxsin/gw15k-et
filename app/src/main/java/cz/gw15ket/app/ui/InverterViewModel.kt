@@ -389,6 +389,22 @@ class InverterViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
+    fun setBatteryCapacityKwh(kwh: Double) {
+        viewModelScope.launch {
+            val clean = kwh.coerceIn(0.0, 200.0)
+            preferences.setBatteryCapacityKwh(clean)
+            _uiState.update {
+                it.copy(
+                    snackbarMessage = if (clean <= 0.5) {
+                        "Kapacita baterie nastavena na automaticky ze střídače."
+                    } else {
+                        "Kapacita baterie uložena (${String.format(java.util.Locale("cs", "CZ"), "%.1f kWh", clean)})."
+                    },
+                )
+            }
+        }
+    }
+
     fun discoverInverters() {
         viewModelScope.launch {
             _uiState.update { it.copy(isDiscovering = true, discoveredInverters = emptyList()) }

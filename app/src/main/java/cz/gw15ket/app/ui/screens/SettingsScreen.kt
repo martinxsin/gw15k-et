@@ -2,6 +2,8 @@ package cz.gw15ket.app.ui.screens
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -16,6 +18,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.BatteryAlert
+import androidx.compose.material.icons.rounded.BatteryChargingFull
 import androidx.compose.material.icons.rounded.DarkMode
 import androidx.compose.material.icons.rounded.DeveloperBoard
 import androidx.compose.material.icons.rounded.Radar
@@ -52,8 +55,11 @@ import androidx.compose.ui.unit.dp
 import cz.gw15ket.app.data.ThemePreference
 import cz.gw15ket.app.protocol.ModbusRtu
 import cz.gw15ket.app.ui.InverterUiState
+import cz.gw15ket.app.ui.components.formatKwh
+import kotlin.math.abs
 import kotlin.math.roundToInt
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun SettingsScreen(
     uiState: InverterUiState,
@@ -63,11 +69,21 @@ fun SettingsScreen(
     onSaveMinSoc: (onGrid: Int, offGrid: Int) -> Unit,
     onSetTheme: (ThemePreference) -> Unit,
     onSyncTime: () -> Unit,
+    onSaveBatteryCapacity: (Double) -> Unit,
 ) {
     var ipText by remember { mutableStateOf(uiState.settings.inverterIp) }
     var portText by remember { mutableStateOf(uiState.settings.inverterPort.toString()) }
     var commAddrText by remember { mutableStateOf(uiState.settings.commAddr.toString()) }
     var pollIntervalSec by remember { mutableIntStateOf(uiState.settings.pollIntervalSec) }
+    var capacityText by remember {
+        mutableStateOf(
+            if (uiState.settings.batteryCapacityKwh > 0.5) {
+                "%.1f".format(uiState.settings.batteryCapacityKwh).replace('.', ',')
+            } else {
+                ""
+            },
+        )
+    }
 
     LaunchedEffect(uiState.settings) {
         if (ipText.isEmpty() && uiState.settings.inverterIp.isNotEmpty()) {
@@ -76,6 +92,11 @@ fun SettingsScreen(
         portText = uiState.settings.inverterPort.toString()
         commAddrText = uiState.settings.commAddr.toString()
         pollIntervalSec = uiState.settings.pollIntervalSec
+        capacityText = if (uiState.settings.batteryCapacityKwh > 0.5) {
+            "%.1f".format(uiState.settings.batteryCapacityKwh).replace('.', ',')
+        } else {
+            ""
+        }
     }
 
     val snapshot = uiState.snapshot
@@ -363,6 +384,110 @@ fun SettingsScreen(
             }
         }
 
+        // 3b. Battery Capacity (for charging ETA estimation)
+        item {
+            Card(
+                shape = RoundedCornerShape(18.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(
+                            Icons.Rounded.BatteryChargingFull,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Column {
+                            Text(
+                                text = "Kapacita baterie (odhad doby nabití)",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                            val autoKwh = snapshot?.autoBatteryCapacityKwh
+                            val autoLabel = when {
+                                autoKwh != null ->
+                                    "Ze střídače (reg. 45350): ${snapshot.batteryCapacityAh} Ah ≈ ${formatKwh(autoKwh)}"
+                                snapshot != null ->
+                                    "Střídač kapacitu nehlásí – zadejte prosím ručně v kWh"
+                                else ->
+                                    "Slouží k výpočtu zbývajícího času nabíjení do cílové úrovně"
+                            }
+                            Text(
+                                text = autoLabel,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+
+                    val currentKwh = uiState.settings.batteryCapacityKwh
+                    val presets = listOf(
+                        0.0 to "Auto",
+                        10.0 to "10 kWh",
+                        14.2 to "14,2 kWh",
+                        15.0 to "15 kWh",
+                        20.0 to "20 kWh",
+                    )
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        presets.forEach { (kwhVal, label) ->
+                            val isSelected = if (kwhVal == 0.0) {
+                                currentKwh <= 0.5
+                            } else {
+                                abs(currentKwh - kwhVal) < 0.05
+                            }
+                            FilterChip(
+                                selected = isSelected,
+                                onClick = {
+                                    capacityText = if (kwhVal == 0.0) {
+                                        ""
+                                    } else {
+                                        "%.1f".format(kwhVal).replace('.', ',')
+                                    }
+                                    onSaveBatteryCapacity(kwhVal)
+                                },
+                                label = { Text(label) },
+                            )
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        OutlinedTextField(
+                            value = capacityText,
+                            onValueChange = { input ->
+                                capacityText = input.filter { it.isDigit() || it == '.' || it == ',' }
+                            },
+                            label = { Text("Vlastní kapacita (kWh)") },
+                            placeholder = { Text("např. 14,2") },
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                            singleLine = true,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Button(
+                            onClick = {
+                                val parsed = capacityText.trim().replace(',', '.').toDoubleOrNull() ?: 0.0
+                                onSaveBatteryCapacity(parsed)
+                            },
+                            shape = RoundedCornerShape(12.dp),
+                        ) {
+                            Text("Uložit")
+                        }
+                    }
+                }
+            }
+        }
+
         // 4. Theme Appearance
         item {
             Card(
@@ -446,6 +571,15 @@ fun SettingsScreen(
                         DiagRow("Reg 47547 (Slot 1)", snapshot.slot1RawHex.ifBlank { "–" })
                         DiagRow("Reg 47545 (FastChg)", "${snapshot.fastChargingRawValue} (SoC ${snapshot.fastChargingSoc} %, výkon ${snapshot.fastChargingPowerPercent} %)")
                         DiagRow("Reg 45356 (Min. SoC)", "${snapshot.minSocOnGridRaw} % (Off-Grid ${snapshot.minSocOffGridPercent} %)")
+                        DiagRow(
+                            "Reg 45350 (Kapacita)",
+                            if (snapshot.batteryCapacityAh > 0) {
+                                val autoStr = snapshot.autoBatteryCapacityKwh?.let { " (≈ ${formatKwh(it)})" } ?: ""
+                                "${snapshot.batteryCapacityAh} Ah$autoStr"
+                            } else {
+                                "0 (nehlásí)"
+                            },
+                        )
                         DiagRow("Čas střídače (35100)", snapshot.timestamp)
                         Spacer(Modifier.height(4.dp))
                         OutlinedButton(

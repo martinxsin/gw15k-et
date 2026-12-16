@@ -38,6 +38,7 @@ class GoodWeUdpClient(
         private const val REG_BATTERY_INFO = 0x9088 // 37000, 24 regs
 
         private const val REG_INVERTER_TIME = 45200 // 3 regs (6 bytes: YY MM DD HH mm ss)
+        private const val REG_BATTERY_CAPACITY = 45350 // Ah
         private const val REG_BAT_DISCHARGE_DEPTH_ONGRID = 45356
         private const val REG_BAT_DISCHARGE_DEPTH_OFFGRID = 45358
         private const val REG_WORK_MODE = 47000
@@ -77,6 +78,10 @@ class GoodWeUdpClient(
         val workModeRaw = runCatching {
             GoodWeDataParser.readU16(readRegistersLocked(REG_WORK_MODE, 1), 0)
         }.getOrDefault(OperationMode.GENERAL.code)
+
+        val batteryCapacityAh = runCatching {
+            GoodWeDataParser.readU16(readRegistersLocked(REG_BATTERY_CAPACITY, 1), 0)
+        }.getOrDefault(0)
 
         val minSocOnGridRaw = runCatching {
             GoodWeDataParser.readU16(readRegistersLocked(REG_BAT_DISCHARGE_DEPTH_ONGRID, 1), 0)
@@ -178,6 +183,7 @@ class GoodWeUdpClient(
             minSocOnGridRaw = minSocOnGridRaw,
             ecoModeEnableRawValue = ecoModeEnableRawValue,
             slot1RawHex = slot1RawHex,
+            batteryCapacityAh = batteryCapacityAh,
         )
     }
 

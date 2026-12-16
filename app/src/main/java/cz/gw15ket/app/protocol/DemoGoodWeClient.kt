@@ -200,6 +200,7 @@ class DemoGoodWeClient : InverterClient {
             slot1RawHex = GoodWeDataParser.formatHexWords(
                 EcoModeCodec.encodeV2(ecoSlots[0], is745Platform = true),
             ),
+            batteryCapacityAh = 37,
         )
     }
 

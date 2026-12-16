@@ -30,3 +30,15 @@ fun formatCurrent(amps: Double): String = String.format(CZ_LOCALE, "%.1f A", amp
 
 fun formatTemp(tempC: Double?): String =
     if (tempC == null) "–" else String.format(CZ_LOCALE, "%.1f °C", tempC)
+
+fun formatDurationCz(totalMinutes: Long): String {
+    if (totalMinutes <= 0L) return "méně než 1 min"
+    if (totalMinutes > 24L * 60L) return "> 24 h"
+    val hours = totalMinutes / 60L
+    val mins = totalMinutes % 60L
+    return when {
+        hours == 0L -> "$mins min"
+        mins == 0L -> "$hours h"
+        else -> "$hours h $mins min"
+    }
+}

@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
+import androidx.datastore.preferences.core.doublePreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
@@ -29,6 +30,8 @@ data class AppSettings(
     val themePreference: ThemePreference = ThemePreference.SYSTEM,
     val manualChargePowerPercent: Int = 50,
     val manualChargeTargetSoc: Int = 90,
+    /** 0.0 = automatic from inverter reg 45350; >0 = user-specified nominal capacity in kWh */
+    val batteryCapacityKwh: Double = 0.0,
 )
 
 class AppPreferencesRepository(private val context: Context) {
@@ -41,6 +44,7 @@ class AppPreferencesRepository(private val context: Context) {
         val THEME = stringPreferencesKey("theme_mode")
         val MANUAL_POWER = intPreferencesKey("manual_charge_power")
         val MANUAL_SOC = intPreferencesKey("manual_charge_soc")
+        val BATTERY_CAPACITY_KWH = doublePreferencesKey("battery_capacity_kwh")
     }
 
     val settingsFlow: Flow<AppSettings> = context.dataStore.data.map { prefs ->
@@ -55,6 +59,7 @@ class AppPreferencesRepository(private val context: Context) {
             }.getOrDefault(ThemePreference.SYSTEM),
             manualChargePowerPercent = (prefs[Keys.MANUAL_POWER] ?: 50).coerceIn(5, 100),
             manualChargeTargetSoc = (prefs[Keys.MANUAL_SOC] ?: 90).coerceIn(20, 100),
+            batteryCapacityKwh = (prefs[Keys.BATTERY_CAPACITY_KWH] ?: 0.0).coerceIn(0.0, 200.0),
         )
     }
 
@@ -84,6 +89,12 @@ class AppPreferencesRepository(private val context: Context) {
         context.dataStore.edit { prefs ->
             prefs[Keys.MANUAL_POWER] = powerPercent.coerceIn(5, 100)
             prefs[Keys.MANUAL_SOC] = targetSoc.coerceIn(20, 100)
+        }
+    }
+
+    suspend fun setBatteryCapacityKwh(kwh: Double) {
+        context.dataStore.edit { prefs ->
+            prefs[Keys.BATTERY_CAPACITY_KWH] = kwh.coerceIn(0.0, 200.0)
         }
     }
 }

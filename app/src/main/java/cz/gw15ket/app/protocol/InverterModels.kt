@@ -314,6 +314,7 @@ data class InverterSnapshot(
     val minSocOnGridRaw: Int = minSocOnGridPercent,
     val ecoModeEnableRawValue: Int? = null,
     val slot1RawHex: String = "",
+    val batteryCapacityAh: Int = 0,
 ) {
     val isBatteryCharging: Boolean get() = batteryPowerW < -20 || batteryMode == BatteryMode.CHARGE
     val isBatteryDischarging: Boolean get() = batteryPowerW > 20 || batteryMode == BatteryMode.DISCHARGE
@@ -359,7 +360,130 @@ data class InverterSnapshot(
 
     val activeEcoSlotCount: Int
         get() = ecoSlots.count { it.enabled && !it.isEmpty }
+
+    /** Auto-estimated nominal battery capacity (kWh) from reg 45350 (Ah) * live voltage. */
+    val autoBatteryCapacityKwh: Double?
+        get() = if (batteryCapacityAh in 10..600 && batteryVoltageV >= 40.0) {
+            (batteryCapacityAh * batteryVoltageV) / 1000.0
+        } else {
+            null
+        }
+
+    /** Finds an active enabled CHARGE Eco slot matching the given local date/time. */
+    fun findActiveChargeEcoSlot(now: java.time.LocalDateTime): EcoModeSlot? {
+        if (!isEcoScheduleEngineActive) return null
+        val dayBit = when (now.dayOfWeek.value) {
+            7 -> GoodWeDays.SUN
+            1 -> GoodWeDays.MON
+            2 -> GoodWeDays.TUE
+            3 -> GoodWeDays.WED
+            4 -> GoodWeDays.THU
+            5 -> GoodWeDays.FRI
+            6 -> GoodWeDays.SAT
+            else -> GoodWeDays.ALL_DAYS
+        }
+        val currentMinutes = now.hour * 60 + now.minute
+        return ecoSlots.firstOrNull { slot ->
+            slot.enabled && !slot.isEmpty &&
+                slot.mode == SlotMode.CHARGE &&
+                (slot.daysMask and dayBit) != 0 &&
+                currentMinutes in (slot.startHour * 60 + slot.startMinute)..(slot.endHour * 60 + slot.endMinute)
+        }
+    }
+
+    /**
+     * Estimates remaining charging time to reach the active target SoC:
+     * - Manual Fast Charging -> fastChargingSoc
+     * - Active Eco Charge schedule -> active slot's targetSoc
+     * - General PV charging -> 100 %
+     */
+    fun estimateChargingEta(
+        configuredCapacityKwh: Double,
+        referenceNow: java.time.LocalDateTime =
+            GoodWeDataParser.parseInverterTimestamp(timestamp) ?: java.time.LocalDateTime.now(),
+    ): ChargingEta? {
+        if (!isBatteryCharging) return null
+
+        val activeEcoSlot = findActiveChargeEcoSlot(referenceNow)
+        val (targetSoc, sourceLabel, slotEndTime) = when {
+            operationMode == OperationMode.ECO_CHARGE -> {
+                val s1 = ecoSlots.firstOrNull()
+                Triple(s1?.targetSoc ?: fastChargingSoc, "ruční nabíjení", null)
+            }
+            isManualChargingActive -> Triple(fastChargingSoc, "ruční nabíjení", null)
+            activeEcoSlot != null -> Triple(
+                activeEcoSlot.targetSoc,
+                "noční plán",
+                "%02d:%02d".format(activeEcoSlot.endHour, activeEcoSlot.endMinute),
+            )
+            else -> Triple(100, "plné nabití", null)
+        }
+
+        val capacityKwh = when {
+            configuredCapacityKwh > 0.5 -> configuredCapacityKwh
+            else -> autoBatteryCapacityKwh
+        }
+        val isAutoCapacity = configuredCapacityKwh <= 0.5 && capacityKwh != null
+
+        if (batterySocPercent >= targetSoc) {
+            return ChargingEta(
+                targetSoc = targetSoc,
+                remainingMinutes = 0L,
+                remainingKwh = 0.0,
+                capacityKwh = capacityKwh,
+                isAutoCapacity = isAutoCapacity,
+                estimatedFinishTime = null,
+                sourceLabel = sourceLabel,
+                slotEndTime = slotEndTime,
+                isReached = true,
+            )
+        }
+
+        if (capacityKwh == null || batteryPowerAbsW < 100) {
+            return ChargingEta(
+                targetSoc = targetSoc,
+                remainingMinutes = null,
+                remainingKwh = capacityKwh?.let { it * (targetSoc - batterySocPercent) / 100.0 },
+                capacityKwh = capacityKwh,
+                isAutoCapacity = isAutoCapacity,
+                estimatedFinishTime = null,
+                sourceLabel = sourceLabel,
+                slotEndTime = slotEndTime,
+                isReached = false,
+            )
+        }
+
+        val remainingKwh = capacityKwh * (targetSoc - batterySocPercent) / 100.0
+        val powerKw = batteryPowerAbsW / 1000.0
+        val remainingMinutes = kotlin.math.round((remainingKwh / powerKw) * 60.0).toLong().coerceAtLeast(1L)
+        val finishTime = referenceNow.plusMinutes(remainingMinutes)
+        val finishFormatted = "%02d:%02d".format(finishTime.hour, finishTime.minute)
+
+        return ChargingEta(
+            targetSoc = targetSoc,
+            remainingMinutes = remainingMinutes,
+            remainingKwh = remainingKwh,
+            capacityKwh = capacityKwh,
+            isAutoCapacity = isAutoCapacity,
+            estimatedFinishTime = finishFormatted,
+            sourceLabel = sourceLabel,
+            slotEndTime = slotEndTime,
+            isReached = false,
+        )
+    }
 }
+
+data class ChargingEta(
+    val targetSoc: Int,
+    val remainingMinutes: Long?,
+    val remainingKwh: Double?,
+    val capacityKwh: Double?,
+    val isAutoCapacity: Boolean,
+    val estimatedFinishTime: String?,
+    val sourceLabel: String,
+    val slotEndTime: String?,
+    val isReached: Boolean,
+)
 
 data class DiscoveredInverter(
     val ip: String,

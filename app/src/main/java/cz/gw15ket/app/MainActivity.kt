@@ -181,6 +181,7 @@ private fun GW15KETApp(viewModel: InverterViewModel) {
                     onSaveMinSoc = viewModel::setMinSocProtection,
                     onSetTheme = viewModel::setTheme,
                     onSyncTime = viewModel::syncInverterTime,
+                    onSaveBatteryCapacity = viewModel::setBatteryCapacityKwh,
                 )
             }
         }

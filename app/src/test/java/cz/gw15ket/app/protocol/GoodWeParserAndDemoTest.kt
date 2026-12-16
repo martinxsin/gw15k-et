@@ -153,4 +153,82 @@ class GoodWeParserAndDemoTest {
         val hex = GoodWeDataParser.formatHexWords(byteArrayOf(0x01, 0x00, 0x05, 0x00, 0xF9.toByte(), 0x7F))
         assertEquals("0100 0500 F97F", hex)
     }
+
+    @Test
+    fun chargingEtaEstimatesTimeForManualEcoAndPvCharging() = runTest {
+        val client = DemoGoodWeClient()
+        val base = client.readSnapshot()
+        val now = java.time.LocalDateTime.of(2026, 12, 16, 3, 0, 0) // Wednesday 03:00
+
+        // 1. Nighttime Eco schedule charging: 40% -> 90% on 15.0 kWh battery at 7.5 kW = 7.5 kWh / 7.5 kW = 60 min (04:00)
+        val nightSlot = EcoModeSlot(
+            index = 0,
+            enabled = true,
+            startHour = 2,
+            startMinute = 0,
+            endHour = 5,
+            endMinute = 0,
+            daysMask = GoodWeDays.ALL_DAYS,
+            mode = SlotMode.CHARGE,
+            powerPercent = 50,
+            targetSoc = 90,
+            scheduleType = ScheduleType.ECO_MODE_745,
+            isEmpty = false,
+        )
+        val ecoCharging = base.copy(
+            batterySocPercent = 40,
+            batteryPowerW = -7500,
+            batteryMode = BatteryMode.CHARGE,
+            operationMode = OperationMode.ECO,
+            ecoModeEnableRawValue = 1,
+            fastChargingEnabled = false,
+            ecoSlots = listOf(nightSlot),
+        )
+        val ecoEta = ecoCharging.estimateChargingEta(configuredCapacityKwh = 15.0, referenceNow = now)
+        assertNotNull(ecoEta)
+        assertEquals(90, ecoEta?.targetSoc)
+        assertEquals(60L, ecoEta?.remainingMinutes)
+        assertEquals("04:00", ecoEta?.estimatedFinishTime)
+        assertEquals("noční plán", ecoEta?.sourceLabel)
+        assertEquals("05:00", ecoEta?.slotEndTime)
+
+        // 2. Manual Fast Charging overrides target SoC to fastChargingSoc (80%): 40% -> 80% on 10 kWh at 4 kW = 60 min
+        val manualCharging = ecoCharging.copy(
+            fastChargingEnabled = true,
+            fastChargingSoc = 80,
+            batteryPowerW = -4000,
+        )
+        val manualEta = manualCharging.estimateChargingEta(configuredCapacityKwh = 10.0, referenceNow = now)
+        assertNotNull(manualEta)
+        assertEquals(80, manualEta?.targetSoc)
+        assertEquals(60L, manualEta?.remainingMinutes)
+        assertEquals("ruční nabíjení", manualEta?.sourceLabel)
+
+        // 3. Auto capacity from reg 45350 (50 Ah * 400 V = 20.0 kWh), PV charging to 100%: 50% -> 100% at 5 kW = 120 min
+        val pvCharging = base.copy(
+            batterySocPercent = 50,
+            batteryPowerW = -5000,
+            batteryVoltageV = 400.0,
+            batteryCapacityAh = 50,
+            batteryMode = BatteryMode.CHARGE,
+            operationMode = OperationMode.SELF_USE,
+            ecoModeEnableRawValue = 0,
+            fastChargingEnabled = false,
+        )
+        val pvEta = pvCharging.estimateChargingEta(configuredCapacityKwh = 0.0, referenceNow = now)
+        assertNotNull(pvEta)
+        assertTrue(pvEta!!.isAutoCapacity)
+        assertEquals(100, pvEta.targetSoc)
+        assertEquals(120L, pvEta.remainingMinutes)
+        assertEquals("05:00", pvEta.estimatedFinishTime)
+
+        // 4. Not charging -> null
+        val discharging = pvCharging.copy(batteryPowerW = 1200, batteryMode = BatteryMode.DISCHARGE)
+        assertEquals(null, discharging.estimateChargingEta(15.0, now))
+
+        // 5. Czech duration formatting
+        assertEquals("45 min", cz.gw15ket.app.ui.components.formatDurationCz(45))
+        assertEquals("1 h", cz.gw15ket.app.ui.components.formatDurationCz(60))
+        assertEquals("1 h 25 min", cz.gw15ket.app.ui.components.formatDurationCz(85))
+    }
 }

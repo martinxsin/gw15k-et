@@ -58,10 +58,12 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import cz.gw15ket.app.protocol.ChargingEta
 import cz.gw15ket.app.protocol.InverterSnapshot
 import cz.gw15ket.app.ui.ConnectionState
 import cz.gw15ket.app.ui.InverterUiState
 import cz.gw15ket.app.ui.components.formatCurrent
+import cz.gw15ket.app.ui.components.formatDurationCz
 import cz.gw15ket.app.ui.components.formatKw
 import cz.gw15ket.app.ui.components.formatKwh
 import cz.gw15ket.app.ui.components.formatPowerW
@@ -98,6 +100,8 @@ fun DashboardScreen(
         manualSoc = uiState.settings.manualChargeTargetSoc.toFloat()
     }
 
+    val chargingEta = snapshot.estimateChargingEta(uiState.settings.batteryCapacityKwh)
+
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(16.dp),
@@ -117,13 +121,18 @@ fun DashboardScreen(
 
         // 1. Hero Battery Card
         item {
-            BatteryHeroCard(snapshot = snapshot)
+            BatteryHeroCard(
+                snapshot = snapshot,
+                chargingEta = chargingEta,
+                onOpenSettings = onOpenSettings,
+            )
         }
 
         // 2. Manual Charge Control Card
         item {
             ManualChargeCard(
                 snapshot = snapshot,
+                chargingEta = chargingEta,
                 powerPercent = manualPower,
                 targetSoc = manualSoc,
                 isWriting = uiState.isWriting,
@@ -302,7 +311,11 @@ private fun DemoHintBanner(onOpenSettings: () -> Unit) {
 }
 
 @Composable
-private fun BatteryHeroCard(snapshot: InverterSnapshot) {
+private fun BatteryHeroCard(
+    snapshot: InverterSnapshot,
+    chargingEta: ChargingEta?,
+    onOpenSettings: () -> Unit,
+) {
     val socProgress by animateFloatAsState(
         targetValue = (snapshot.batterySocPercent / 100f).coerceIn(0f, 1f),
         label = "soc_progress",
@@ -412,6 +425,72 @@ private fun BatteryHeroCard(snapshot: InverterSnapshot) {
                 }
             }
 
+            if (chargingEta != null) {
+                Spacer(Modifier.height(12.dp))
+                Surface(
+                    onClick = onOpenSettings,
+                    shape = RoundedCornerShape(14.dp),
+                    color = EnergyColors.BatteryGreen.copy(alpha = 0.12f),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Schedule,
+                            contentDescription = null,
+                            tint = EnergyColors.BatteryGreen,
+                            modifier = Modifier.size(20.dp),
+                        )
+                        Spacer(Modifier.width(10.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            val title = when {
+                                chargingEta.isReached ->
+                                    "Cílové nabití ${chargingEta.targetSoc} % dosaženo"
+                                chargingEta.remainingMinutes != null -> buildString {
+                                    append("Do ${chargingEta.targetSoc} % za cca ${formatDurationCz(chargingEta.remainingMinutes)}")
+                                    if (chargingEta.estimatedFinishTime != null) {
+                                        append(" (kolem ${chargingEta.estimatedFinishTime})")
+                                    }
+                                }
+                                chargingEta.capacityKwh == null ->
+                                    "Zadejte kapacitu baterie (kWh) pro výpočet doby nabití"
+                                else ->
+                                    "Nabíjecí výkon je příliš malý pro odhad času"
+                            }
+                            Text(
+                                text = title,
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onSurface,
+                            )
+
+                            val subtitle = when {
+                                chargingEta.capacityKwh == null ->
+                                    "Klepnutím otevřete Nastavení a zadáte kapacitu v kWh"
+                                else -> buildString {
+                                    append(chargingEta.sourceLabel.replaceFirstChar { it.uppercase() })
+                                    if (chargingEta.remainingKwh != null && !chargingEta.isReached) {
+                                        append(" • zbývá ${formatKwh(chargingEta.remainingKwh)}")
+                                    }
+                                    append(" • baterie ${formatKwh(chargingEta.capacityKwh)}")
+                                    if (chargingEta.isAutoCapacity) append(" (auto)")
+                                    if (chargingEta.slotEndTime != null) {
+                                        append(" • plán do ${chargingEta.slotEndTime}")
+                                    }
+                                }
+                            }
+                            Text(
+                                text = subtitle,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                }
+            }
+
             Spacer(Modifier.height(14.dp))
             HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.3f))
             Spacer(Modifier.height(12.dp))
@@ -448,6 +527,7 @@ private fun MiniMetric(label: String, value: String) {
 @Composable
 private fun ManualChargeCard(
     snapshot: InverterSnapshot,
+    chargingEta: ChargingEta?,
     powerPercent: Float,
     targetSoc: Float,
     isWriting: Boolean,
@@ -496,7 +576,12 @@ private fun ManualChargeCard(
                         )
                         Text(
                             text = if (isChargingManual) {
-                                "Aktivní • cíl ${snapshot.fastChargingSoc} % • výkon ${snapshot.fastChargingPowerPercent} %"
+                                buildString {
+                                    append("Aktivní • cíl ${snapshot.fastChargingSoc} % • výkon ${snapshot.fastChargingPowerPercent} %")
+                                    if (chargingEta?.remainingMinutes != null && !chargingEta.isReached) {
+                                        append(" • cca ${formatDurationCz(chargingEta.remainingMinutes)}")
+                                    }
+                                }
                             } else {
                                 "Okamžité dobití bez změny nočních plánů"
                             },
