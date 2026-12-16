@@ -58,7 +58,11 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import cz.gw15ket.app.data.NightChargeLevel
+import cz.gw15ket.app.data.SolarForecastClient
+import cz.gw15ket.app.data.SolarForecastResult
 import cz.gw15ket.app.protocol.ChargingEta
+import cz.gw15ket.app.protocol.DischargingEta
 import cz.gw15ket.app.protocol.InverterSnapshot
 import cz.gw15ket.app.ui.ConnectionState
 import cz.gw15ket.app.ui.InverterUiState
@@ -77,6 +81,8 @@ fun DashboardScreen(
     uiState: InverterUiState,
     onStartManualCharge: (powerPercent: Int, targetSoc: Int) -> Unit,
     onStopManualCharge: () -> Unit,
+    onStopActivePlan: () -> Unit,
+    onRefreshForecast: () -> Unit,
     onOpenSchedule: () -> Unit,
     onOpenSettings: () -> Unit,
     onRetry: () -> Unit,
@@ -101,6 +107,12 @@ fun DashboardScreen(
     }
 
     val chargingEta = snapshot.estimateChargingEta(uiState.settings.batteryCapacityKwh)
+    val dischargingEta = snapshot.estimateDischargingEta(uiState.settings.batteryCapacityKwh)
+    val effectiveCapacityKwh = if (uiState.settings.batteryCapacityKwh > 0.5) {
+        uiState.settings.batteryCapacityKwh
+    } else {
+        snapshot.autoBatteryCapacityKwh
+    }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -119,11 +131,12 @@ fun DashboardScreen(
             }
         }
 
-        // 1. Hero Battery Card
+        // 1. Hero Battery Card (with Charging/Discharging ETA + BMS cell health)
         item {
             BatteryHeroCard(
                 snapshot = snapshot,
                 chargingEta = chargingEta,
+                dischargingEta = dischargingEta,
                 onOpenSettings = onOpenSettings,
             )
         }
@@ -145,11 +158,26 @@ fun DashboardScreen(
             )
         }
 
-        // 3. Active Night Schedule Summary Pill
+        // 3. Active Night Schedule Summary Pill + Quick Stop Active Plan
         item {
             NightScheduleSummaryCard(
                 snapshot = snapshot,
+                isWriting = uiState.isWriting,
                 onOpenSchedule = onOpenSchedule,
+                onStopActivePlan = onStopActivePlan,
+            )
+        }
+
+        // 3b. Tomorrow Solar Forecast + Smart Night Charge Recommendation
+        item {
+            SolarForecastCard(
+                forecast = uiState.solarForecast,
+                isLoading = uiState.isLoadingForecast,
+                error = uiState.forecastError,
+                batteryCapacityKwh = effectiveCapacityKwh,
+                onRefresh = onRefreshForecast,
+                onOpenSchedule = onOpenSchedule,
+                onOpenSettings = onOpenSettings,
             )
         }
 
@@ -314,6 +342,7 @@ private fun DemoHintBanner(onOpenSettings: () -> Unit) {
 private fun BatteryHeroCard(
     snapshot: InverterSnapshot,
     chargingEta: ChargingEta?,
+    dischargingEta: DischargingEta?,
     onOpenSettings: () -> Unit,
 ) {
     val socProgress by animateFloatAsState(
@@ -489,6 +518,66 @@ private fun BatteryHeroCard(
                         }
                     }
                 }
+            } else if (dischargingEta != null) {
+                Spacer(Modifier.height(12.dp))
+                Surface(
+                    onClick = onOpenSettings,
+                    shape = RoundedCornerShape(14.dp),
+                    color = EnergyColors.GridBlue.copy(alpha = 0.12f),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Schedule,
+                            contentDescription = null,
+                            tint = EnergyColors.GridBlue,
+                            modifier = Modifier.size(20.dp),
+                        )
+                        Spacer(Modifier.width(10.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            val title = when {
+                                dischargingEta.isAtMinimum ->
+                                    "Dosaženo minima ochrany (${dischargingEta.minSoc} %)"
+                                dischargingEta.remainingMinutes != null -> buildString {
+                                    append("Vystačí cca na ${formatDurationCz(dischargingEta.remainingMinutes)}")
+                                    if (dischargingEta.estimatedEmptyTime != null) {
+                                        append(" (do ${dischargingEta.estimatedEmptyTime})")
+                                    }
+                                }
+                                dischargingEta.capacityKwh == null ->
+                                    "Zadejte kapacitu baterie (kWh) pro odhad výdrže"
+                                else ->
+                                    "Vybíjecí výkon je malý pro odhad výdrže"
+                            }
+                            Text(
+                                text = title,
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onSurface,
+                            )
+                            val subtitle = when {
+                                dischargingEta.capacityKwh == null ->
+                                    "Klepnutím otevřete Nastavení a zadáte kapacitu v kWh"
+                                else -> buildString {
+                                    append("Do min. ${dischargingEta.minSoc} %")
+                                    if (dischargingEta.usableKwh != null && !dischargingEta.isAtMinimum) {
+                                        append(" • využitelných ${formatKwh(dischargingEta.usableKwh)}")
+                                    }
+                                    append(" • baterie ${formatKwh(dischargingEta.capacityKwh)}")
+                                    if (dischargingEta.isAutoCapacity) append(" (auto)")
+                                }
+                            }
+                            Text(
+                                text = subtitle,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                }
             }
 
             Spacer(Modifier.height(14.dp))
@@ -503,6 +592,33 @@ private fun BatteryHeroCard(
                 MiniMetric("Proud", formatCurrent(snapshot.batteryCurrentA))
                 MiniMetric("Teplota bat.", formatTemp(snapshot.batteryTempC))
                 MiniMetric("Střídač", formatTemp(snapshot.inverterTempC))
+            }
+
+            if (snapshot.batteryMinCellVoltageV != null && snapshot.batteryMaxCellVoltageV != null) {
+                val deltaMv = snapshot.batteryCellDeltaMv ?: 0
+                val deltaColor = if (deltaMv <= 50) EnergyColors.BatteryGreen else EnergyColors.WarningOrange
+                Spacer(Modifier.height(10.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = "Články BMS: %.3f – %.3f V".format(
+                            java.util.Locale("cs", "CZ"),
+                            snapshot.batteryMinCellVoltageV,
+                            snapshot.batteryMaxCellVoltageV,
+                        ),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Text(
+                        text = "Δ $deltaMv mV",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = deltaColor,
+                    )
+                }
             }
         }
     }
@@ -699,79 +815,277 @@ private fun ManualChargeCard(
 @Composable
 private fun NightScheduleSummaryCard(
     snapshot: InverterSnapshot,
+    isWriting: Boolean,
     onOpenSchedule: () -> Unit,
+    onStopActivePlan: () -> Unit,
 ) {
     val activeSlots = snapshot.ecoSlots.filter { it.enabled && !it.isEmpty }
     val ecoActive = snapshot.isEcoScheduleEngineActive
+    val activeSlotNow = snapshot.findActiveEcoSlot()
     val needsWarning = snapshot.isEcoSwitchMissing || snapshot.hasLegacyFormatSlotOn745
 
     Card(
         onClick = onOpenSchedule,
         shape = RoundedCornerShape(18.dp),
+        colors = CardDefaults.cardColors(
+            containerColor = if (activeSlotNow != null && !needsWarning) {
+                EnergyColors.GridBlue.copy(alpha = 0.10f)
+            } else {
+                MaterialTheme.colorScheme.surface
+            },
+        ),
+        elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(40.dp)
+                            .clip(CircleShape)
+                            .background(
+                                when {
+                                    needsWarning -> EnergyColors.WarningOrange.copy(alpha = 0.16f)
+                                    ecoActive && activeSlots.isNotEmpty() -> EnergyColors.GridBlue.copy(alpha = 0.16f)
+                                    else -> MaterialTheme.colorScheme.surfaceVariant
+                                }
+                            ),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Schedule,
+                            contentDescription = null,
+                            tint = when {
+                                needsWarning -> EnergyColors.WarningOrange
+                                ecoActive && activeSlots.isNotEmpty() -> EnergyColors.GridBlue
+                                else -> MaterialTheme.colorScheme.onSurfaceVariant
+                            },
+                        )
+                    }
+                    Spacer(Modifier.width(12.dp))
+                    Column {
+                        Text(
+                            text = if (activeSlotNow != null) {
+                                "Právě běží noční plán (${activeSlotNow.formatTimeRange()})"
+                            } else {
+                                "Noční dobíjení (Eco plán)"
+                            },
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        val subtitle = when {
+                            snapshot.hasLegacyFormatSlotOn745 ->
+                                "Plán má starý formát (FF/0000) • Klepnutím opravíte pro GW15K-ET"
+                            snapshot.isEcoSwitchMissing ->
+                                "Eco spínač (reg. 47612) je vypnutý • Klepnutím zapnete"
+                            activeSlotNow != null ->
+                                "Cíl ${activeSlotNow.targetSoc} % • výkon ${activeSlotNow.powerPercent} % • klepnutím upravíte"
+                            activeSlots.isEmpty() ->
+                                "Žádný časový plán není aktivní • Klepnutím nastavíte"
+                            !ecoActive ->
+                                "Uloženo ${activeSlots.size} plánů, ale Eco režim je pozastaven"
+                            else ->
+                                activeSlots.joinToString(" • ") { "${it.formatTimeRange()} (${it.targetSoc} %)" }
+                        }
+                        Text(
+                            text = subtitle,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = if (needsWarning) EnergyColors.WarningOrange else MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+            }
+
+            if (activeSlotNow != null) {
+                OutlinedButton(
+                    onClick = onStopActivePlan,
+                    enabled = !isWriting,
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error),
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Icon(Icons.Rounded.StopCircle, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Zastavit běžící noční plán")
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SolarForecastCard(
+    forecast: SolarForecastResult?,
+    isLoading: Boolean,
+    error: String?,
+    batteryCapacityKwh: Double?,
+    onRefresh: () -> Unit,
+    onOpenSchedule: () -> Unit,
+    onOpenSettings: () -> Unit,
+) {
+    Card(
+        onClick = onOpenSettings,
+        shape = RoundedCornerShape(18.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
         elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
         modifier = Modifier.fillMaxWidth(),
     ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(16.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier.weight(1f),
             ) {
-                Box(
-                    modifier = Modifier
-                        .size(40.dp)
-                        .clip(CircleShape)
-                        .background(
-                            when {
-                                needsWarning -> EnergyColors.WarningOrange.copy(alpha = 0.16f)
-                                ecoActive && activeSlots.isNotEmpty() -> EnergyColors.GridBlue.copy(alpha = 0.16f)
-                                else -> MaterialTheme.colorScheme.surfaceVariant
-                            }
-                        ),
-                    contentAlignment = Alignment.Center,
-                ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
                     Icon(
-                        imageVector = Icons.Rounded.Schedule,
+                        imageVector = Icons.Rounded.WbSunny,
                         contentDescription = null,
-                        tint = when {
-                            needsWarning -> EnergyColors.WarningOrange
-                            ecoActive && activeSlots.isNotEmpty() -> EnergyColors.GridBlue
-                            else -> MaterialTheme.colorScheme.onSurfaceVariant
-                        },
+                        tint = EnergyColors.SolarAmber,
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Column {
+                        Text(
+                            text = "Předpověď výroby FVE",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        if (forecast != null) {
+                            Text(
+                                text = "${forecast.locationName} • ${formatKw(forecast.pvCapacityKwp).replace("kW", "kWp")}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                }
+                if (isLoading) {
+                    CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                } else {
+                    Text(
+                        text = if (forecast == null) "Načíst" else "Upravit",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.primary,
                     )
                 }
-                Spacer(Modifier.width(12.dp))
-                Column {
-                    Text(
-                        text = "Noční dobíjení (Eco plán)",
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.SemiBold,
-                    )
-                    val subtitle = when {
-                        snapshot.hasLegacyFormatSlotOn745 ->
-                            "Plán má starý formát (FF/0000) • Klepnutím opravíte pro GW15K-ET"
-                        snapshot.isEcoSwitchMissing ->
-                            "Eco spínač (reg. 47612) je vypnutý • Klepnutím zapnete"
-                        activeSlots.isEmpty() ->
-                            "Žádný časový plán není aktivní • Klepnutím nastavíte"
-                        !ecoActive ->
-                            "Uloženo ${activeSlots.size} plánů, ale Eco režim je pozastaven"
-                        else ->
-                            activeSlots.joinToString(" • ") { "${it.formatTimeRange()} (${it.targetSoc} %)" }
+            }
+
+            if (forecast == null) {
+                Text(
+                    text = when {
+                        isLoading -> "Načítám předpověď oslunění z Open-Meteo…"
+                        error != null -> "Nepodařilo se načíst předpověď ($error)."
+                        else -> "Klepnutím nastavíte polohu a výkon panelů (kWp)."
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                if (!isLoading && error != null) {
+                    OutlinedButton(onClick = onRefresh, shape = RoundedCornerShape(10.dp)) {
+                        Text("Zkusit znovu")
                     }
-                    Text(
-                        text = subtitle,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = if (needsWarning) EnergyColors.WarningOrange else MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                    )
+                }
+            } else {
+                val today = forecast.today
+                val tomorrow = forecast.tomorrow
+                val rec = SolarForecastClient.recommendNightCharge(
+                    tomorrowPvKwh = tomorrow.expectedPvKwh,
+                    batteryCapacityKwh = batteryCapacityKwh,
+                )
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Column(modifier = Modifier.padding(10.dp)) {
+                            Text("Dnes", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text(
+                                text = formatKwh(today.expectedPvKwh),
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold,
+                            )
+                            Text(
+                                text = "${today.weatherLabelCz} • ${today.tempMinC.roundToInt()}°/${today.tempMaxC.roundToInt()}°C",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = EnergyColors.SolarAmber.copy(alpha = 0.14f),
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Column(modifier = Modifier.padding(10.dp)) {
+                            Text("Zítra", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text(
+                                text = formatKwh(tomorrow.expectedPvKwh),
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = EnergyColors.SolarAmber,
+                            )
+                            Text(
+                                text = "${tomorrow.weatherLabelCz} • ${tomorrow.tempMinC.roundToInt()}°/${tomorrow.tempMaxC.roundToInt()}°C",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                }
+
+                val recColor = when (rec.level) {
+                    NightChargeLevel.HIGH -> EnergyColors.WarningOrange
+                    NightChargeLevel.MEDIUM -> EnergyColors.GridBlue
+                    NightChargeLevel.LOW, NightChargeLevel.NONE -> EnergyColors.BatteryGreen
+                }
+                Surface(
+                    onClick = onOpenSchedule,
+                    shape = RoundedCornerShape(12.dp),
+                    color = recColor.copy(alpha = 0.13f),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        Text(
+                            text = rec.headlineCz,
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.SemiBold,
+                            color = recColor,
+                        )
+                        Text(
+                            text = rec.detailCz,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
                 }
             }
         }

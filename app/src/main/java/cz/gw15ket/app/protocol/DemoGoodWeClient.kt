@@ -201,6 +201,10 @@ class DemoGoodWeClient : InverterClient {
                 EcoModeCodec.encodeV2(ecoSlots[0], is745Platform = true),
             ),
             batteryCapacityAh = 37,
+            batteryMaxCellVoltageV = 3.285 + (batterySoc / 100.0) * 0.08,
+            batteryMinCellVoltageV = 3.271 + (batterySoc / 100.0) * 0.08,
+            batteryMaxCellTempC = 24.1 + (if (batteryMode == BatteryMode.CHARGE) 1.4 else 0.0),
+            batteryMinCellTempC = 22.8 + (if (batteryMode == BatteryMode.CHARGE) 1.0 else 0.0),
         )
     }
 

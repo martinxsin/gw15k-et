@@ -231,4 +231,77 @@ class GoodWeParserAndDemoTest {
         assertEquals("1 h", cz.gw15ket.app.ui.components.formatDurationCz(60))
         assertEquals("1 h 25 min", cz.gw15ket.app.ui.components.formatDurationCz(85))
     }
+
+    @Test
+    fun dischargingEtaAndBmsCellParsingWorkCorrectly() = runTest {
+        val client = DemoGoodWeClient()
+        val base = client.readSnapshot()
+        val now = java.time.LocalDateTime.of(2026, 12, 16, 18, 0, 0)
+
+        // Discharging from 70% down to min 20% on 15.0 kWh battery = 7.5 kWh usable; at 1.5 kW -> 5 h = 300 min (23:00)
+        val discharging = base.copy(
+            batterySocPercent = 70,
+            minSocOnGridPercent = 20,
+            batteryPowerW = 1500, // positive = discharging
+            batteryMode = BatteryMode.DISCHARGE,
+        )
+        val eta = discharging.estimateDischargingEta(configuredCapacityKwh = 15.0, referenceNow = now)
+        assertNotNull(eta)
+        assertEquals(300L, eta?.remainingMinutes)
+        assertEquals("23:00", eta?.estimatedEmptyTime)
+        assertEquals(20, eta?.minSoc)
+
+        // BMS cell voltages (regs 37020..37023 in 48-byte block)
+        val bmsBlock = ByteArray(48)
+        // 37007 (offset 14): SoC = 80
+        bmsBlock[15] = 80
+        // 37008 (offset 16): SOH = 99
+        bmsBlock[17] = 99
+        // 37022 (offset 44): max cell = 3315 mV (0x0CF3)
+        bmsBlock[44] = 0x0C
+        bmsBlock[45] = 0xF3.toByte()
+        // 37023 (offset 46): min cell = 3290 mV (0x0CDA)
+        bmsBlock[46] = 0x0C
+        bmsBlock[47] = 0xDA.toByte()
+
+        val parsed = GoodWeDataParser.parseBatteryInfo(bmsBlock)
+        assertEquals(3.315, parsed.maxCellVoltageV!!, 0.001)
+        assertEquals(3.290, parsed.minCellVoltageV!!, 0.001)
+    }
+
+    @Test
+    fun solarForecastMathAndHistoryCsvRoundTripWork() {
+        // 5 hours of 500 W/m2 on 10 kWp with PR 0.80 -> 5 * (0.5 * 10 * 0.8) = 20.0 kWh
+        val irradiance = List(24) { h -> if (h in 10..14) 500.0 else 0.0 }
+        val day = cz.gw15ket.app.data.SolarForecastClient.buildDayForecast(
+            dateIso = "2026-12-17",
+            weatherCode = 2,
+            tempMinC = 1.0,
+            tempMaxC = 7.0,
+            sunshineSeconds = 18000.0,
+            hourlyIrradianceWm2 = irradiance,
+            pvCapacityKwp = 10.0,
+        )
+        assertEquals(20.0, day.expectedPvKwh, 0.01)
+        assertEquals("Polojasno", day.weatherLabelCz)
+        assertEquals(5.0, day.sunshineHours, 0.01)
+
+        // Recommendations
+        val cloudyRec = cz.gw15ket.app.data.SolarForecastClient.recommendNightCharge(4.0, 14.2)
+        assertEquals(cz.gw15ket.app.data.NightChargeLevel.HIGH, cloudyRec.level)
+        val sunnyRec = cz.gw15ket.app.data.SolarForecastClient.recommendNightCharge(38.0, 14.2)
+        assertEquals(cz.gw15ket.app.data.NightChargeLevel.NONE, sunnyRec.level)
+
+        // History CSV round-trip
+        val sample = cz.gw15ket.app.data.HistorySample(
+            epochSec = 1765861200L,
+            socPercent = 64,
+            pvW = 4200,
+            batteryW = -2800,
+            gridW = -500,
+            loadW = 1900,
+        )
+        val csv = cz.gw15ket.app.data.TelemetryHistoryStore.formatCsvLine(sample)
+        assertEquals(sample, cz.gw15ket.app.data.TelemetryHistoryStore.parseCsvLine(csv))
+    }
 }

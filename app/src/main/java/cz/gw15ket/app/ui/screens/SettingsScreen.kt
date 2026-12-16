@@ -24,6 +24,8 @@ import androidx.compose.material.icons.rounded.DeveloperBoard
 import androidx.compose.material.icons.rounded.Radar
 import androidx.compose.material.icons.rounded.Save
 import androidx.compose.material.icons.rounded.Science
+import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.WbSunny
 import androidx.compose.material.icons.rounded.Wifi
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -42,6 +44,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableDoubleStateOf
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -52,6 +55,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import cz.gw15ket.app.data.SolarForecastClient
 import cz.gw15ket.app.data.ThemePreference
 import cz.gw15ket.app.protocol.ModbusRtu
 import cz.gw15ket.app.ui.InverterUiState
@@ -70,6 +74,8 @@ fun SettingsScreen(
     onSetTheme: (ThemePreference) -> Unit,
     onSyncTime: () -> Unit,
     onSaveBatteryCapacity: (Double) -> Unit,
+    onSearchLocations: (String) -> Unit,
+    onSaveSolarSettings: (pvCapacityKwp: Double, roofTiltDeg: Int, locationName: String, latitude: Double, longitude: Double) -> Unit,
 ) {
     var ipText by remember { mutableStateOf(uiState.settings.inverterIp) }
     var portText by remember { mutableStateOf(uiState.settings.inverterPort.toString()) }
@@ -84,6 +90,14 @@ fun SettingsScreen(
             },
         )
     }
+    var pvKwpText by remember {
+        mutableStateOf("%.1f".format(uiState.settings.pvCapacityKwp).replace('.', ','))
+    }
+    var roofTiltDeg by remember { mutableIntStateOf(uiState.settings.roofTiltDeg) }
+    var selectedLocationName by remember { mutableStateOf(uiState.settings.locationName) }
+    var selectedLat by remember { mutableDoubleStateOf(uiState.settings.latitude) }
+    var selectedLon by remember { mutableDoubleStateOf(uiState.settings.longitude) }
+    var citySearchQuery by remember { mutableStateOf("") }
 
     LaunchedEffect(uiState.settings) {
         if (ipText.isEmpty() && uiState.settings.inverterIp.isNotEmpty()) {
@@ -97,6 +111,11 @@ fun SettingsScreen(
         } else {
             ""
         }
+        pvKwpText = "%.1f".format(uiState.settings.pvCapacityKwp).replace('.', ',')
+        roofTiltDeg = uiState.settings.roofTiltDeg
+        selectedLocationName = uiState.settings.locationName
+        selectedLat = uiState.settings.latitude
+        selectedLon = uiState.settings.longitude
     }
 
     val snapshot = uiState.snapshot
@@ -488,6 +507,168 @@ fun SettingsScreen(
             }
         }
 
+        // 3c. Solar PV Forecast Settings (Location + kWp + Roof Tilt)
+        item {
+            Card(
+                shape = RoundedCornerShape(18.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(
+                            Icons.Rounded.WbSunny,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Column {
+                            Text(
+                                text = "Předpověď výroby FVE (Open-Meteo)",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                            Text(
+                                text = "Vybraná lokalita: $selectedLocationName (${"%.2f".format(selectedLat)}°N, ${"%.2f".format(selectedLon)}°E)",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+
+                    // Czech city quick presets
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        SolarForecastClient.CZECH_CITY_PRESETS.forEach { city ->
+                            FilterChip(
+                                selected = selectedLocationName.equals(city.name, ignoreCase = true),
+                                onClick = {
+                                    selectedLocationName = city.name
+                                    selectedLat = city.latitude
+                                    selectedLon = city.longitude
+                                },
+                                label = { Text(city.name, style = MaterialTheme.typography.labelSmall) },
+                            )
+                        }
+                    }
+
+                    // Search any Czech town / village
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        OutlinedTextField(
+                            value = citySearchQuery,
+                            onValueChange = { citySearchQuery = it },
+                            label = { Text("Vyhledat obec / město") },
+                            placeholder = { Text("např. Tábor, Zlín…") },
+                            singleLine = true,
+                            modifier = Modifier.weight(1f),
+                        )
+                        OutlinedButton(
+                            onClick = { onSearchLocations(citySearchQuery) },
+                            enabled = !uiState.isSearchingLocation && citySearchQuery.trim().length >= 2,
+                            shape = RoundedCornerShape(12.dp),
+                        ) {
+                            if (uiState.isSearchingLocation) {
+                                CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                            } else {
+                                Icon(Icons.Rounded.Search, contentDescription = "Hledat", modifier = Modifier.size(18.dp))
+                            }
+                        }
+                    }
+
+                    if (uiState.locationSearchResults.isNotEmpty()) {
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            uiState.locationSearchResults.forEach { loc ->
+                                Surface(
+                                    onClick = {
+                                        selectedLocationName = loc.name
+                                        selectedLat = loc.latitude
+                                        selectedLon = loc.longitude
+                                        citySearchQuery = loc.name
+                                    },
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f),
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Text(loc.displayLabel, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Medium)
+                                        Text("Vybrat", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // PV kWp presets + input
+                    Text("Výkon FVE panelů (kWp)", style = MaterialTheme.typography.labelLarge)
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        listOf(6.0, 10.0, 12.0, 15.0).forEach { kwp ->
+                            val parsed = pvKwpText.replace(',', '.').toDoubleOrNull() ?: 0.0
+                            FilterChip(
+                                selected = abs(parsed - kwp) < 0.05,
+                                onClick = { pvKwpText = "%.1f".format(kwp).replace('.', ',') },
+                                label = { Text("${kwp.toInt()} kWp") },
+                            )
+                        }
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        OutlinedTextField(
+                            value = pvKwpText,
+                            onValueChange = { input ->
+                                pvKwpText = input.filter { it.isDigit() || it == '.' || it == ',' }
+                            },
+                            label = { Text("Výkon FVE (kWp)") },
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                            singleLine = true,
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+
+                    // Roof tilt presets
+                    Text("Sklon střechy", style = MaterialTheme.typography.labelLarge)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        listOf(15, 30, 35, 45).forEach { tilt ->
+                            FilterChip(
+                                selected = roofTiltDeg == tilt,
+                                onClick = { roofTiltDeg = tilt },
+                                label = { Text("$tilt°") },
+                            )
+                        }
+                    }
+
+                    Button(
+                        onClick = {
+                            val kwp = (pvKwpText.trim().replace(',', '.').toDoubleOrNull() ?: 10.0).coerceIn(0.5, 50.0)
+                            onSaveSolarSettings(kwp, roofTiltDeg, selectedLocationName, selectedLat, selectedLon)
+                        },
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text("Uložit předpověď FVE")
+                    }
+                }
+            }
+        }
+
         // 4. Theme Appearance
         item {
             Card(
@@ -580,6 +761,17 @@ fun SettingsScreen(
                                 "0 (nehlásí)"
                             },
                         )
+                        if (snapshot.batteryMinCellVoltageV != null && snapshot.batteryMaxCellVoltageV != null) {
+                            DiagRow(
+                                "Články BMS (37022–23)",
+                                "%.3f – %.3f V (Δ %d mV)".format(
+                                    java.util.Locale("cs", "CZ"),
+                                    snapshot.batteryMinCellVoltageV,
+                                    snapshot.batteryMaxCellVoltageV,
+                                    snapshot.batteryCellDeltaMv ?: 0,
+                                ),
+                            )
+                        }
                         DiagRow("Čas střídače (35100)", snapshot.timestamp)
                         Spacer(Modifier.height(4.dp))
                         OutlinedButton(

@@ -184,6 +184,10 @@ class GoodWeUdpClient(
             ecoModeEnableRawValue = ecoModeEnableRawValue,
             slot1RawHex = slot1RawHex,
             batteryCapacityAh = batteryCapacityAh,
+            batteryMaxCellVoltageV = batteryInfo?.maxCellVoltageV,
+            batteryMinCellVoltageV = batteryInfo?.minCellVoltageV,
+            batteryMaxCellTempC = batteryInfo?.maxCellTempC,
+            batteryMinCellTempC = batteryInfo?.minCellTempC,
         )
     }
 

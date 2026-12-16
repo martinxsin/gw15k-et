@@ -189,6 +189,10 @@ object GoodWeDataParser {
         val temperatureC: Double?,
         val chargeLimitA: Int,
         val dischargeLimitA: Int,
+        val maxCellTempC: Double? = null,
+        val minCellTempC: Double? = null,
+        val maxCellVoltageV: Double? = null,
+        val minCellVoltageV: Double? = null,
     )
 
     /**
@@ -204,12 +208,22 @@ object GoodWeDataParser {
         val soc = readU16(payload, regOffset(37007)).coerceIn(0, 100)
         val soh = readU16(payload, regOffset(37008)).coerceIn(0, 100)
 
+        val hasCellRegs = payload.size >= 48
+        val maxCellTemp = if (hasCellRegs) readTemp(payload, regOffset(37020)) else null
+        val minCellTemp = if (hasCellRegs) readTemp(payload, regOffset(37021)) else null
+        val maxCellV = if (hasCellRegs) readCellVoltage(payload, regOffset(37022)) else null
+        val minCellV = if (hasCellRegs) readCellVoltage(payload, regOffset(37023)) else null
+
         return BatteryInfo(
             socPercent = soc,
             sohPercent = soh,
             temperatureC = temp,
             chargeLimitA = chargeLimit,
             dischargeLimitA = dischargeLimit,
+            maxCellTempC = maxCellTemp,
+            minCellTempC = minCellTemp,
+            maxCellVoltageV = maxCellV,
+            minCellVoltageV = minCellV,
         )
     }
 
@@ -239,6 +253,14 @@ object GoodWeDataParser {
     fun readVoltage(data: ByteArray, offset: Int): Double {
         val raw = ((data[offset].toInt() and 0xFF) shl 8) or (data[offset + 1].toInt() and 0xFF)
         return if (raw == 0xFFFF) 0.0 else raw / 10.0
+    }
+
+    /** GoodWe BMS cell voltage (registers 37022-37023) is encoded in millivolts (raw / 1000.0 V). */
+    fun readCellVoltage(data: ByteArray, offset: Int): Double? {
+        val raw = ((data[offset].toInt() and 0xFF) shl 8) or (data[offset + 1].toInt() and 0xFF)
+        if (raw == 0 || raw == 0xFFFF) return null
+        val volts = raw / 1000.0
+        return if (volts in 1.5..5.0) volts else null
     }
 
     fun readTemp(data: ByteArray, offset: Int): Double? {

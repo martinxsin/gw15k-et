@@ -5,6 +5,12 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import cz.gw15ket.app.data.AppPreferencesRepository
 import cz.gw15ket.app.data.AppSettings
+import cz.gw15ket.app.data.BackgroundSamplerJobService
+import cz.gw15ket.app.data.GeoLocationResult
+import cz.gw15ket.app.data.HistorySample
+import cz.gw15ket.app.data.SolarForecastClient
+import cz.gw15ket.app.data.SolarForecastResult
+import cz.gw15ket.app.data.TelemetryHistoryStore
 import cz.gw15ket.app.data.ThemePreference
 import cz.gw15ket.app.protocol.DemoGoodWeClient
 import cz.gw15ket.app.protocol.DiscoveredInverter
@@ -14,6 +20,7 @@ import cz.gw15ket.app.protocol.GoodWeUdpClient
 import cz.gw15ket.app.protocol.InverterClient
 import cz.gw15ket.app.protocol.InverterSnapshot
 import cz.gw15ket.app.protocol.OperationMode
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -24,6 +31,9 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.time.LocalDate
+import java.util.Locale
 
 enum class ConnectionState(val labelCz: String) {
     DEMO("Demo režim"),
@@ -44,10 +54,21 @@ data class InverterUiState(
     val errorMessage: String? = null,
     val snackbarMessage: String? = null,
     val lastSuccessTimeMs: Long? = null,
+    // Solar forecast state
+    val solarForecast: SolarForecastResult? = null,
+    val isLoadingForecast: Boolean = false,
+    val forecastError: String? = null,
+    val locationSearchResults: List<GeoLocationResult> = emptyList(),
+    val isSearchingLocation: Boolean = false,
+    // Daily telemetry history state
+    val selectedHistoryDate: LocalDate = LocalDate.now(),
+    val availableHistoryDates: List<LocalDate> = listOf(LocalDate.now()),
+    val historySamples: List<HistorySample> = emptyList(),
 )
 
 class InverterViewModel(application: Application) : AndroidViewModel(application) {
     private val preferences = AppPreferencesRepository(application.applicationContext)
+    private val historyStore = TelemetryHistoryStore(application.applicationContext)
 
     private val _uiState = MutableStateFlow(InverterUiState())
     val uiState: StateFlow<InverterUiState> = _uiState.asStateFlow()
@@ -55,6 +76,7 @@ class InverterViewModel(application: Application) : AndroidViewModel(application
     private val demoClient = DemoGoodWeClient()
     private var activeClient: InverterClient? = null
     private var pollingJob: Job? = null
+    private var lastForecastConfigKey: String? = null
 
     init {
         viewModelScope.launch {
@@ -74,6 +96,12 @@ class InverterViewModel(application: Application) : AndroidViewModel(application
                     if (connectionChanged) {
                         reconnectAndStartPolling(settings)
                     }
+
+                    val forecastKey = "${settings.latitude}|${settings.longitude}|${settings.pvCapacityKwp}|${settings.roofTiltDeg}|${settings.locationName}"
+                    if (lastForecastConfigKey != forecastKey) {
+                        lastForecastConfigKey = forecastKey
+                        refreshSolarForecast(settings)
+                    }
                 }
         }
     }
@@ -85,6 +113,7 @@ class InverterViewModel(application: Application) : AndroidViewModel(application
         }
 
         if (settings.demoMode) {
+            BackgroundSamplerJobService.cancel(getApplication())
             activeClient = demoClient
             _uiState.update {
                 it.copy(
@@ -92,11 +121,16 @@ class InverterViewModel(application: Application) : AndroidViewModel(application
                     errorMessage = null,
                 )
             }
+            viewModelScope.launch(Dispatchers.IO) {
+                historyStore.ensureDemoSeedForToday()
+                reloadHistoryForSelectedDate(isDemo = true)
+            }
             startPollingLoop(settings.pollIntervalSec, isDemo = true)
             return
         }
 
         if (settings.inverterIp.isBlank()) {
+            BackgroundSamplerJobService.cancel(getApplication())
             activeClient = null
             _uiState.update {
                 it.copy(
@@ -108,6 +142,7 @@ class InverterViewModel(application: Application) : AndroidViewModel(application
             return
         }
 
+        BackgroundSamplerJobService.schedule(getApplication())
         activeClient = GoodWeUdpClient(
             host = settings.inverterIp,
             port = settings.inverterPort,
@@ -118,6 +153,9 @@ class InverterViewModel(application: Application) : AndroidViewModel(application
                 connectionState = ConnectionState.CONNECTING,
                 errorMessage = null,
             )
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            reloadHistoryForSelectedDate(isDemo = false)
         }
         startPollingLoop(settings.pollIntervalSec, isDemo = false)
     }
@@ -136,6 +174,11 @@ class InverterViewModel(application: Application) : AndroidViewModel(application
         val settings = _uiState.value.settings
         viewModelScope.launch {
             fetchOnce(isDemo = settings.demoMode, showSpinner = true)
+            // Refresh forecast if older than 30 min or missing
+            val lastForecast = _uiState.value.solarForecast?.fetchedAtMs ?: 0L
+            if (System.currentTimeMillis() - lastForecast > 30L * 60L * 1000L) {
+                refreshSolarForecast(settings)
+            }
         }
     }
 
@@ -155,12 +198,120 @@ class InverterViewModel(application: Application) : AndroidViewModel(application
                     lastSuccessTimeMs = System.currentTimeMillis(),
                 )
             }
+            withContext(Dispatchers.IO) {
+                val appended = historyStore.appendSample(
+                    sample = TelemetryHistoryStore.fromSnapshot(snap),
+                    isDemo = isDemo,
+                )
+                if (appended || _uiState.value.historySamples.isEmpty()) {
+                    reloadHistoryForSelectedDate(isDemo = isDemo)
+                }
+            }
         } catch (ex: Exception) {
             _uiState.update {
                 it.copy(
                     connectionState = if (isDemo) ConnectionState.DEMO else ConnectionState.ERROR,
                     isRefreshing = false,
                     errorMessage = ex.message ?: "Nepodařilo se načíst data ze střídače.",
+                )
+            }
+        }
+    }
+
+    fun selectHistoryDate(date: LocalDate) {
+        val isDemo = _uiState.value.settings.demoMode
+        _uiState.update { it.copy(selectedHistoryDate = date) }
+        viewModelScope.launch(Dispatchers.IO) {
+            reloadHistoryForSelectedDate(isDemo = isDemo)
+        }
+    }
+
+    private fun reloadHistoryForSelectedDate(isDemo: Boolean) {
+        val dates = historyStore.availableDates(isDemo)
+        val currentSelected = _uiState.value.selectedHistoryDate
+        val effectiveDate = if (dates.contains(currentSelected)) currentSelected else dates.first()
+        val samples = historyStore.loadDay(effectiveDate, isDemo)
+        _uiState.update {
+            it.copy(
+                selectedHistoryDate = effectiveDate,
+                availableHistoryDates = dates,
+                historySamples = samples,
+            )
+        }
+    }
+
+    fun refreshSolarForecast(settingsOverride: AppSettings? = null) {
+        val settings = settingsOverride ?: _uiState.value.settings
+        viewModelScope.launch {
+            _uiState.update { it.copy(isLoadingForecast = true, forecastError = null) }
+            try {
+                val result = SolarForecastClient.fetchForecast(
+                    latitude = settings.latitude,
+                    longitude = settings.longitude,
+                    pvCapacityKwp = settings.pvCapacityKwp,
+                    roofTiltDeg = settings.roofTiltDeg,
+                    locationName = settings.locationName,
+                )
+                _uiState.update {
+                    it.copy(
+                        solarForecast = result,
+                        isLoadingForecast = false,
+                        forecastError = null,
+                    )
+                }
+            } catch (ex: Exception) {
+                _uiState.update {
+                    it.copy(
+                        isLoadingForecast = false,
+                        forecastError = ex.message ?: "Nepodařilo se načíst předpověď počasí.",
+                    )
+                }
+            }
+        }
+    }
+
+    fun searchLocations(query: String) {
+        viewModelScope.launch {
+            _uiState.update { it.copy(isSearchingLocation = true) }
+            try {
+                val results = SolarForecastClient.searchLocations(query)
+                _uiState.update {
+                    it.copy(
+                        isSearchingLocation = false,
+                        locationSearchResults = results,
+                        snackbarMessage = if (results.isEmpty()) "Město „$query“ nebylo nalezeno." else null,
+                    )
+                }
+            } catch (ex: Exception) {
+                _uiState.update {
+                    it.copy(
+                        isSearchingLocation = false,
+                        snackbarMessage = "Vyhledání lokality selhalo: ${ex.message}",
+                    )
+                }
+            }
+        }
+    }
+
+    fun saveSolarSettings(
+        pvCapacityKwp: Double,
+        roofTiltDeg: Int,
+        locationName: String,
+        latitude: Double,
+        longitude: Double,
+    ) {
+        viewModelScope.launch {
+            preferences.saveSolarSettings(
+                pvCapacityKwp = pvCapacityKwp,
+                roofTiltDeg = roofTiltDeg,
+                locationName = locationName,
+                latitude = latitude,
+                longitude = longitude,
+            )
+            _uiState.update {
+                it.copy(
+                    locationSearchResults = emptyList(),
+                    snackbarMessage = "Předpověď FVE uložena ($locationName, ${String.format(Locale("cs", "CZ"), "%.1f kWp", pvCapacityKwp)}).",
                 )
             }
         }
@@ -211,6 +362,34 @@ class InverterViewModel(application: Application) : AndroidViewModel(application
                     it.copy(
                         isWriting = false,
                         snackbarMessage = "Chyba zastavení nabíjení: ${ex.message}",
+                    )
+                }
+            }
+        }
+    }
+
+    /** Quickly pauses an active Eco schedule right from the Dashboard while preserving all saved slots. */
+    fun stopActiveEcoPlan() {
+        val snap = _uiState.value.snapshot ?: return
+        val nonEcoMode = if (snap.deviceInfo.is745Platform) OperationMode.SELF_USE else OperationMode.GENERAL
+        val client = activeClient ?: return
+        viewModelScope.launch {
+            _uiState.update { it.copy(isWriting = true) }
+            try {
+                client.setOperationMode(nonEcoMode)
+                val updated = client.readSnapshot()
+                _uiState.update {
+                    it.copy(
+                        snapshot = updated,
+                        isWriting = false,
+                        snackbarMessage = "Běžící plán zastaven (režim ${nonEcoMode.labelCz.substringBefore(" (")}). Uložené sloty zůstaly zachovány.",
+                    )
+                }
+            } catch (ex: Exception) {
+                _uiState.update {
+                    it.copy(
+                        isWriting = false,
+                        snackbarMessage = "Zastavení plánu selhalo: ${ex.message}",
                     )
                 }
             }
@@ -398,7 +577,7 @@ class InverterViewModel(application: Application) : AndroidViewModel(application
                     snackbarMessage = if (clean <= 0.5) {
                         "Kapacita baterie nastavena na automaticky ze střídače."
                     } else {
-                        "Kapacita baterie uložena (${String.format(java.util.Locale("cs", "CZ"), "%.1f kWh", clean)})."
+                        "Kapacita baterie uložena (${String.format(Locale("cs", "CZ"), "%.1f kWh", clean)})."
                     },
                 )
             }

@@ -228,6 +228,39 @@ fun ScheduleScreen(
                             )
                         }
                     }
+
+                    uiState.solarForecast?.let { forecast ->
+                        val capKwh = if (uiState.settings.batteryCapacityKwh > 0.5) {
+                            uiState.settings.batteryCapacityKwh
+                        } else {
+                            snapshot.autoBatteryCapacityKwh
+                        }
+                        val rec = cz.gw15ket.app.data.SolarForecastClient.recommendNightCharge(
+                            tomorrowPvKwh = forecast.tomorrow.expectedPvKwh,
+                            batteryCapacityKwh = capKwh,
+                        )
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = EnergyColors.SolarAmber.copy(alpha = 0.14f),
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Bolt,
+                                    contentDescription = null,
+                                    tint = EnergyColors.SolarAmber,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                                Spacer(Modifier.width(8.dp))
+                                Text(
+                                    text = "Zítra (${forecast.locationName}): ${forecast.tomorrow.weatherLabelCz}, odhad ${cz.gw15ket.app.ui.components.formatKwh(forecast.tomorrow.expectedPvKwh)} → ${rec.headlineCz}.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                )
+                            }
+                        }
+                    }
                 }
             }
         }

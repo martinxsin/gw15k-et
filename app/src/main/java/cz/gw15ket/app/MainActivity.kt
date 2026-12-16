@@ -17,6 +17,7 @@ import androidx.compose.material.icons.rounded.Bedtime
 import androidx.compose.material.icons.rounded.Dashboard
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.ShowChart
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -32,6 +33,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -42,15 +44,15 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import cz.gw15ket.app.ui.ConnectionState
 import cz.gw15ket.app.ui.InverterViewModel
+import cz.gw15ket.app.ui.screens.ChartsScreen
 import cz.gw15ket.app.ui.screens.DashboardScreen
-import androidx.compose.runtime.DisposableEffect
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.LifecycleEventObserver
-import androidx.lifecycle.compose.LocalLifecycleOwner
 import cz.gw15ket.app.ui.screens.ScheduleScreen
 import cz.gw15ket.app.ui.screens.SettingsScreen
 import cz.gw15ket.app.ui.theme.EnergyColors
@@ -73,6 +75,7 @@ class MainActivity : ComponentActivity() {
 
 private enum class AppTab(val label: String, val icon: ImageVector) {
     DASHBOARD("Přehled", Icons.Rounded.Dashboard),
+    CHARTS("Grafy", Icons.Rounded.ShowChart),
     SCHEDULE("Noční plán", Icons.Rounded.Bedtime),
     SETTINGS("Nastavení", Icons.Rounded.Settings),
 }
@@ -162,9 +165,16 @@ private fun GW15KETApp(viewModel: InverterViewModel) {
                     uiState = uiState,
                     onStartManualCharge = viewModel::startManualCharging,
                     onStopManualCharge = viewModel::stopManualCharging,
+                    onStopActivePlan = viewModel::stopActiveEcoPlan,
+                    onRefreshForecast = { viewModel.refreshSolarForecast() },
                     onOpenSchedule = { selectedTab = AppTab.SCHEDULE.ordinal },
                     onOpenSettings = { selectedTab = AppTab.SETTINGS.ordinal },
                     onRetry = viewModel::refreshNow,
+                )
+                AppTab.CHARTS -> ChartsScreen(
+                    uiState = uiState,
+                    onSelectDate = viewModel::selectHistoryDate,
+                    onRefreshForecast = { viewModel.refreshSolarForecast() },
                 )
                 AppTab.SCHEDULE -> ScheduleScreen(
                     uiState = uiState,
@@ -182,6 +192,8 @@ private fun GW15KETApp(viewModel: InverterViewModel) {
                     onSetTheme = viewModel::setTheme,
                     onSyncTime = viewModel::syncInverterTime,
                     onSaveBatteryCapacity = viewModel::setBatteryCapacityKwh,
+                    onSearchLocations = viewModel::searchLocations,
+                    onSaveSolarSettings = viewModel::saveSolarSettings,
                 )
             }
         }

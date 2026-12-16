@@ -32,6 +32,12 @@ data class AppSettings(
     val manualChargeTargetSoc: Int = 90,
     /** 0.0 = automatic from inverter reg 45350; >0 = user-specified nominal capacity in kWh */
     val batteryCapacityKwh: Double = 0.0,
+    /** Solar forecast settings */
+    val pvCapacityKwp: Double = 10.0,
+    val roofTiltDeg: Int = 35,
+    val locationName: String = "Praha",
+    val latitude: Double = 50.0755,
+    val longitude: Double = 14.4378,
 )
 
 class AppPreferencesRepository(private val context: Context) {
@@ -45,6 +51,11 @@ class AppPreferencesRepository(private val context: Context) {
         val MANUAL_POWER = intPreferencesKey("manual_charge_power")
         val MANUAL_SOC = intPreferencesKey("manual_charge_soc")
         val BATTERY_CAPACITY_KWH = doublePreferencesKey("battery_capacity_kwh")
+        val PV_CAPACITY_KWP = doublePreferencesKey("pv_capacity_kwp")
+        val ROOF_TILT_DEG = intPreferencesKey("roof_tilt_deg")
+        val LOCATION_NAME = stringPreferencesKey("location_name")
+        val LATITUDE = doublePreferencesKey("latitude")
+        val LONGITUDE = doublePreferencesKey("longitude")
     }
 
     val settingsFlow: Flow<AppSettings> = context.dataStore.data.map { prefs ->
@@ -60,6 +71,11 @@ class AppPreferencesRepository(private val context: Context) {
             manualChargePowerPercent = (prefs[Keys.MANUAL_POWER] ?: 50).coerceIn(5, 100),
             manualChargeTargetSoc = (prefs[Keys.MANUAL_SOC] ?: 90).coerceIn(20, 100),
             batteryCapacityKwh = (prefs[Keys.BATTERY_CAPACITY_KWH] ?: 0.0).coerceIn(0.0, 200.0),
+            pvCapacityKwp = (prefs[Keys.PV_CAPACITY_KWP] ?: 10.0).coerceIn(0.5, 50.0),
+            roofTiltDeg = (prefs[Keys.ROOF_TILT_DEG] ?: 35).coerceIn(0, 90),
+            locationName = prefs[Keys.LOCATION_NAME] ?: "Praha",
+            latitude = prefs[Keys.LATITUDE] ?: 50.0755,
+            longitude = prefs[Keys.LONGITUDE] ?: 14.4378,
         )
     }
 
@@ -95,6 +111,22 @@ class AppPreferencesRepository(private val context: Context) {
     suspend fun setBatteryCapacityKwh(kwh: Double) {
         context.dataStore.edit { prefs ->
             prefs[Keys.BATTERY_CAPACITY_KWH] = kwh.coerceIn(0.0, 200.0)
+        }
+    }
+
+    suspend fun saveSolarSettings(
+        pvCapacityKwp: Double,
+        roofTiltDeg: Int,
+        locationName: String,
+        latitude: Double,
+        longitude: Double,
+    ) {
+        context.dataStore.edit { prefs ->
+            prefs[Keys.PV_CAPACITY_KWP] = pvCapacityKwp.coerceIn(0.5, 50.0)
+            prefs[Keys.ROOF_TILT_DEG] = roofTiltDeg.coerceIn(0, 90)
+            prefs[Keys.LOCATION_NAME] = locationName.trim().ifBlank { "Praha" }
+            prefs[Keys.LATITUDE] = latitude.coerceIn(-90.0, 90.0)
+            prefs[Keys.LONGITUDE] = longitude.coerceIn(-180.0, 180.0)
         }
     }
 }
