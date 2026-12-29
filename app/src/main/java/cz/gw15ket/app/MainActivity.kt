@@ -167,6 +167,8 @@ private fun GW15KETApp(viewModel: InverterViewModel) {
                     onStopManualCharge = viewModel::stopManualCharging,
                     onStopActivePlan = viewModel::stopActiveEcoPlan,
                     onRefreshForecast = { viewModel.refreshSolarForecast() },
+                    onDownloadUpdate = viewModel::downloadAndInstallUpdate,
+                    onInstallUpdate = viewModel::installDownloadedApk,
                     onOpenSchedule = { selectedTab = AppTab.SCHEDULE.ordinal },
                     onOpenSettings = { selectedTab = AppTab.SETTINGS.ordinal },
                     onRetry = viewModel::refreshNow,
@@ -194,6 +196,9 @@ private fun GW15KETApp(viewModel: InverterViewModel) {
                     onSaveBatteryCapacity = viewModel::setBatteryCapacityKwh,
                     onSearchLocations = viewModel::searchLocations,
                     onSaveSolarSettings = viewModel::saveSolarSettings,
+                    onCheckForUpdates = { viewModel.checkForUpdates(silent = false) },
+                    onDownloadUpdate = viewModel::downloadAndInstallUpdate,
+                    onInstallUpdate = viewModel::installDownloadedApk,
                 )
             }
         }

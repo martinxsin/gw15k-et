@@ -2,32 +2,38 @@
 
 Nativní Android aplikace (Kotlin + Jetpack Compose) pro lokální sledování a ovládání hybridního střídače **GoodWe GW15K-ET (15 kW)** přímo přes domácí síť (Wi-Fi / Wi-Fi+LAN dongle, UDP port `8899`) bez závislosti na cloudu SEMS.
 
+## Stažení aplikace (APK)
+
+- **Nejnovější verze (přímé stažení APK):**
+  [Stáhnout gw15k-et-latest.apk](https://github.com/martinxsin/gw15k-et/releases/latest/download/gw15k-et-latest.apk)
+- **Přehled všech verzí a novinek:**
+  [GitHub Releases](https://github.com/martinxsin/gw15k-et/releases)
+
+Po instalaci umí aplikace **sama kontrolovat, stahovat a instalovat nové verze** přímo z GitHub Releases (v záložce **Nastavení → Aktualizace aplikace** i automatickým upozorněním na **Přehledu**).
+
 ## Hlavní funkce
 
 - **Automatické noční dobíjení (Eco Mode v paměti střídače)**
   - Nastavení až **4 nezávislých časových oken** (čas začátku a konce, dny v týdnu, nabíjení/vybíjení, výkon v % i kW, cílové % nabití baterie SoC).
-  - Rozvrh se zapisuje přímo do Modbus registrů střídače (**Eco Mode V2** s automatickou detekcí **platformy 745 / GW15K-ET**, případně fallback na Eco Mode V1).
+  - Plná podpora **platformy 745 (GW15K-ET)** včetně globálního Eco spínače (registr `47612`), 10× škálování výkonu, měsíců (`0x0FFF`) a kontroly/synchronizace hodin střídače (registr `45200`).
   - Nabíjení se v noci samo spustí i ukončí **i když je telefon vypnutý nebo mimo domácí Wi-Fi**.
-  - Chytrá pomoc při nastavení času přes půlnoc (např. `22:00–06:00`) – jedním klepnutím rozdělí plán do 2 slotů (`22:00–23:59` + `00:00–06:00`).
+  - Rychlé zastavení právě běžícího plánu jedním klepnutím přímo z Přehledu.
 - **Aktuální stav střídače v reálném čase**
-  - Baterie: `% SoC`, nabíjecí/vybíjecí výkon (W/kW), napětí (V), proud (A), teplota (°C), SOH %, stav BMS.
+  - Baterie: `% SoC`, nabíjecí/vybíjecí výkon (W/kW), **odhad doby nabití do cílové úrovně i výdrže při vybíjení**, napětí článků BMS (`min/max`, `Δ mV`), napětí, proud, teplota, SOH %.
   - FVE panely (celkový výkon i rozpis stringů PV1–PV3), síť (odběr/dodávka + napětí fází), spotřeba domu a záloha (EPS), denní statistiky (kWh).
-- **Ruční zapnutí a vypnutí nabíjení**
-  - Okamžité spuštění nabíjení ze sítě s volbou výkonu (`% / kW`) a cílového nabití (`% SoC`).
-  - Na moderním firmware (ARM FW 19+) využívá registry **Fast Charging (`47545/47546/47603`)**, takže **nepřepíše uložené noční plány**. Na starším firmware bezpečně použije fallback přes Eco Charge se zálohou a obnovou slotů.
-- **Ochrana baterie proti vybití (DoD / Min. SoC)**
-  - Nastavení minimálního nabití baterie pro On-Grid (registr `45356`) i Off-Grid (registr `45358`).
-- **Automatické vyhledání střídače v síti**
-  - UDP broadcast vyhledání (`WIFIKIT-214028-READ`, port `48899`) pro snadné nalezení IP adresy.
-- **Demo režim a Tmavý / Světlý vzhled**
-  - Vestavěný živý simulátor GW15K-ET pro vyzkoušení aplikace bez připojení ke střídači.
+- **Předpověď výroby FVE (Open-Meteo)**
+  - Odhad dnešní a zítřejší výroby (kWh) podle vaší obce/města, výkonu panelů (`kWp`) a sklonu střechy + chytré doporučení nočního nabití.
+- **Grafy a denní historie**
+  - Průběh nabití baterie (`SoC %`), výkonů během dne (`FVE`, `Dům`, `Baterie`, `Síť`) a hodinová předpověď FVE, včetně lehkého ukládání na pozadí na domácí Wi-Fi.
+- **Ruční zapnutí a vypnutí nabíjení + Ochrana baterie (Min. SoC)**
+  - Okamžité nabíjení přes registry Fast Charging (`47545/47546/47603`) bez přepsání uložených nočních plánů.
+- **Automatické vyhledání střídače v síti, Demo režim, Tmavý/Světlý vzhled a Aktualizace přímo v aplikaci**
 
 ## Instalace na Android
 
-1. Stáhněte si soubor `app-release.apk` (z GitHub Actions → záložka **Actions** → nejnovější build → **Artifacts**, nebo ze sekce Releases).
-2. Otevřete `.apk` v telefonu (v případě výzvy povolte *Instalaci z neznámých zdrojů* pro prohlížeč / správce souborů).
-3. Po spuštění je zapnutý **Demo režim**, abyste si mohli aplikaci ihned prohlédnout.
-4. Pro připojení k vašemu střídači přejděte do záložky **Nastavení**, připojte telefon k domácí Wi-Fi a klepněte na **Vyhledat střídač v Wi-Fi síti** (nebo zadejte lokální IP adresu střídače, port `8899`).
+1. Klepněte na odkaz **[Stáhnout gw15k-et-latest.apk](https://github.com/martinxsin/gw15k-et/releases/latest/download/gw15k-et-latest.apk)** (nebo vyberte konkrétní verzi v [Releases](https://github.com/martinxsin/gw15k-et/releases)).
+2. Otevřete stažený soubor `.apk` v telefonu (v případě výzvy povolte *Instalaci neznámých aplikací*).
+3. Po spuštění je zapnutý **Demo režim**. Pro připojení ke střídači přejděte do **Nastavení** a klepněte na **Vyhledat střídač v Wi-Fi síti**.
 
 ## Sestavení ze zdrojového kódu
 
@@ -36,4 +42,4 @@ Nativní Android aplikace (Kotlin + Jetpack Compose) pro lokální sledování a
 ./gradlew assembleRelease
 ```
 
-Výsledné APK najdete v `app/build/outputs/apk/release/app-release.apk`.
+Výsledné podepsané APK najdete v `app/build/outputs/apk/release/app-release.apk`. Při každém pushnutí na `main` nebo tagu `v*` GitHub Actions automaticky spustí testy, sestaví podepsané APK a zveřejní ho v [GitHub Releases](https://github.com/martinxsin/gw15k-et/releases).

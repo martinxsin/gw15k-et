@@ -1,11 +1,15 @@
-name: Build Android APK
+name: Build & Release Android APK
 
 on:
   push:
     branches: [ main ]
+    tags: [ 'v*' ]
   pull_request:
     branches: [ main ]
   workflow_dispatch:
+
+permissions:
+  contents: write
 
 jobs:
   build:
@@ -14,6 +18,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Set up JDK 21
         uses: actions/setup-java@v4
@@ -24,15 +30,54 @@ jobs:
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
 
+      - name: Extract app version
+        id: version
+        run: |
+          VERSION_NAME=$(grep -E 'versionName\s*=' app/build.gradle.kts | head -n1 | sed -E 's/.*"([^"]+)".*/\1/')
+          TAG="v${VERSION_NAME}"
+          echo "version_name=${VERSION_NAME}" >> "$GITHUB_OUTPUT"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "Detected version: ${VERSION_NAME} (tag ${TAG})"
+
       - name: Run unit tests
         run: ./gradlew testDebugUnitTest
 
-      - name: Build installable APK
+      - name: Build signed release APK
         run: ./gradlew assembleRelease
 
-      - name: Upload APK artifact
+      - name: Prepare release APK files
+        run: |
+          mkdir -p release-assets
+          cp app/build/outputs/apk/release/app-release.apk "release-assets/gw15k-et-${{ steps.version.outputs.tag }}.apk"
+          cp app/build/outputs/apk/release/app-release.apk "release-assets/gw15k-et-latest.apk"
+          ls -lh release-assets/
+
+      - name: Upload APK workflow artifact
         uses: actions/upload-artifact@v4
         with:
-          name: gw15k-et-android-apk
-          path: app/build/outputs/apk/release/app-release.apk
+          name: gw15k-et-${{ steps.version.outputs.tag }}-apk
+          path: release-assets/gw15k-et-${{ steps.version.outputs.tag }}.apk
           retention-days: 90
+
+      - name: Publish GitHub Release
+        if: github.event_name != 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.version.outputs.tag }}
+          VERSION_NAME: ${{ steps.version.outputs.version_name }}
+        run: |
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "Updating existing GitHub Release $TAG..."
+            gh release upload "$TAG" \
+              "release-assets/gw15k-et-${TAG}.apk" \
+              "release-assets/gw15k-et-latest.apk" \
+              --clobber
+          else
+            echo "Creating new GitHub Release $TAG..."
+            gh release create "$TAG" \
+              "release-assets/gw15k-et-${TAG}.apk" \
+              "release-assets/gw15k-et-latest.apk" \
+              --title "GW15K-ET ${TAG}" \
+              --generate-notes \
+              --latest
+          fi

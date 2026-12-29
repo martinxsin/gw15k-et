@@ -28,6 +28,7 @@ import androidx.compose.material.icons.rounded.Power
 import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.StopCircle
+import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material.icons.rounded.WbSunny
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -36,6 +37,7 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Slider
@@ -59,6 +61,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import cz.gw15ket.app.data.NightChargeLevel
+import cz.gw15ket.app.data.ReleaseInfo
 import cz.gw15ket.app.data.SolarForecastClient
 import cz.gw15ket.app.data.SolarForecastResult
 import cz.gw15ket.app.protocol.ChargingEta
@@ -66,6 +69,7 @@ import cz.gw15ket.app.protocol.DischargingEta
 import cz.gw15ket.app.protocol.InverterSnapshot
 import cz.gw15ket.app.ui.ConnectionState
 import cz.gw15ket.app.ui.InverterUiState
+import cz.gw15ket.app.ui.UpdateUiState
 import cz.gw15ket.app.ui.components.formatCurrent
 import cz.gw15ket.app.ui.components.formatDurationCz
 import cz.gw15ket.app.ui.components.formatKw
@@ -83,6 +87,8 @@ fun DashboardScreen(
     onStopManualCharge: () -> Unit,
     onStopActivePlan: () -> Unit,
     onRefreshForecast: () -> Unit,
+    onDownloadUpdate: (ReleaseInfo) -> Unit,
+    onInstallUpdate: () -> Unit,
     onOpenSchedule: () -> Unit,
     onOpenSettings: () -> Unit,
     onRetry: () -> Unit,
@@ -119,6 +125,19 @@ fun DashboardScreen(
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
+        if (uiState.updateState is UpdateUiState.Available ||
+            uiState.updateState is UpdateUiState.Downloading ||
+            uiState.updateState is UpdateUiState.ReadyToInstall
+        ) {
+            item {
+                DashboardUpdateBanner(
+                    updateState = uiState.updateState,
+                    onDownload = onDownloadUpdate,
+                    onInstall = onInstallUpdate,
+                )
+            }
+        }
+
         if (uiState.errorMessage != null) {
             item {
                 ErrorBanner(message = uiState.errorMessage, onRetry = onRetry)
@@ -333,6 +352,106 @@ private fun DemoHintBanner(onOpenSettings: () -> Unit) {
                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
             ) {
                 Text("Připojit", style = MaterialTheme.typography.labelMedium)
+            }
+        }
+    }
+}
+
+@Composable
+private fun DashboardUpdateBanner(
+    updateState: UpdateUiState,
+    onDownload: (ReleaseInfo) -> Unit,
+    onInstall: () -> Unit,
+) {
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.72f),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.SystemUpdate,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                    )
+                    Spacer(Modifier.width(10.dp))
+                    Column {
+                        val title = when (updateState) {
+                            is UpdateUiState.Available -> "Nová verze ${updateState.release.tagName}"
+                            is UpdateUiState.Downloading -> "Stahuji ${updateState.release.tagName} (${(updateState.progressFraction * 100).roundToInt()} %)"
+                            is UpdateUiState.ReadyToInstall -> "Aktualizace ${updateState.release.tagName} připravena"
+                            else -> ""
+                        }
+                        Text(
+                            text = title,
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        val subtitle = when (updateState) {
+                            is UpdateUiState.Available -> "Klepnutím stáhnete a nainstalujete z GitHubu"
+                            is UpdateUiState.Downloading -> {
+                                val dlMb = updateState.downloadedBytes / (1024.0 * 1024.0)
+                                val totMb = updateState.totalBytes / (1024.0 * 1024.0)
+                                if (totMb > 0.0) {
+                                    "%.1f / %.1f MB".format(java.util.Locale("cs", "CZ"), dlMb, totMb)
+                                } else {
+                                    "%.1f MB".format(java.util.Locale("cs", "CZ"), dlMb)
+                                }
+                            }
+                            is UpdateUiState.ReadyToInstall -> if (updateState.needsPermissionHint) {
+                                "Povolte instalaci neznámých aplikací a klepněte na Instalovat"
+                            } else {
+                                "APK staženo • klepněte pro instalaci"
+                            }
+                            else -> ""
+                        }
+                        Text(
+                            text = subtitle,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+            }
+
+            when (updateState) {
+                is UpdateUiState.Available -> {
+                    Button(
+                        onClick = { onDownload(updateState.release) },
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text("Stáhnout a nainstalovat ${updateState.release.tagName}")
+                    }
+                }
+                is UpdateUiState.Downloading -> {
+                    LinearProgressIndicator(
+                        progress = { updateState.progressFraction },
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+                is UpdateUiState.ReadyToInstall -> {
+                    Button(
+                        onClick = onInstall,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text("Instalovat ${updateState.release.tagName}")
+                    }
+                }
+                else -> Unit
             }
         }
     }

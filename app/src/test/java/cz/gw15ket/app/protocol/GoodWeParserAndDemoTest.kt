@@ -304,4 +304,14 @@ class GoodWeParserAndDemoTest {
         val csv = cz.gw15ket.app.data.TelemetryHistoryStore.formatCsvLine(sample)
         assertEquals(sample, cz.gw15ket.app.data.TelemetryHistoryStore.parseCsvLine(csv))
     }
+
+    @Test
+    fun appUpdaterVersionComparisonWorksCorrectly() {
+        assertTrue(cz.gw15ket.app.data.AppUpdater.isNewerVersion("v1.2.0", "1.1.0"))
+        assertTrue(cz.gw15ket.app.data.AppUpdater.isNewerVersion("1.10.0", "1.2.0"))
+        assertTrue(cz.gw15ket.app.data.AppUpdater.isNewerVersion("2.0.0", "1.9.9"))
+        assertFalse(cz.gw15ket.app.data.AppUpdater.isNewerVersion("v1.2.0", "1.2.0"))
+        assertFalse(cz.gw15ket.app.data.AppUpdater.isNewerVersion("1.1.9", "1.2.0"))
+        assertEquals("1.2.0", cz.gw15ket.app.data.AppUpdater.normalizeVersion("v1.2.0"))
+    }
 }

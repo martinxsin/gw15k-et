@@ -25,6 +25,7 @@ import androidx.compose.material.icons.rounded.Radar
 import androidx.compose.material.icons.rounded.Save
 import androidx.compose.material.icons.rounded.Science
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material.icons.rounded.WbSunny
 import androidx.compose.material.icons.rounded.Wifi
 import androidx.compose.material3.Button
@@ -34,6 +35,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -55,10 +57,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import cz.gw15ket.app.data.ReleaseInfo
 import cz.gw15ket.app.data.SolarForecastClient
 import cz.gw15ket.app.data.ThemePreference
 import cz.gw15ket.app.protocol.ModbusRtu
 import cz.gw15ket.app.ui.InverterUiState
+import cz.gw15ket.app.ui.UpdateUiState
 import cz.gw15ket.app.ui.components.formatKwh
 import kotlin.math.abs
 import kotlin.math.roundToInt
@@ -76,6 +80,9 @@ fun SettingsScreen(
     onSaveBatteryCapacity: (Double) -> Unit,
     onSearchLocations: (String) -> Unit,
     onSaveSolarSettings: (pvCapacityKwp: Double, roofTiltDeg: Int, locationName: String, latitude: Double, longitude: Double) -> Unit,
+    onCheckForUpdates: () -> Unit,
+    onDownloadUpdate: (ReleaseInfo) -> Unit,
+    onInstallUpdate: () -> Unit,
 ) {
     var ipText by remember { mutableStateOf(uiState.settings.inverterIp) }
     var portText by remember { mutableStateOf(uiState.settings.inverterPort.toString()) }
@@ -787,13 +794,141 @@ fun SettingsScreen(
             }
         }
 
+        // 6. App Updates (GitHub Releases)
         item {
-            Text(
-                text = "Verze aplikace: v${cz.gw15ket.app.BuildConfig.VERSION_NAME} (build ${cz.gw15ket.app.BuildConfig.VERSION_CODE})",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(horizontal = 4.dp, vertical = 8.dp),
-            )
+            Card(
+                shape = RoundedCornerShape(18.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(
+                            Icons.Rounded.SystemUpdate,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Column {
+                            Text(
+                                text = "Aktualizace aplikace",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                            Text(
+                                text = "Aktuální verze: v${cz.gw15ket.app.BuildConfig.VERSION_NAME} (build ${cz.gw15ket.app.BuildConfig.VERSION_CODE})",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+
+                    when (val upd = uiState.updateState) {
+                        UpdateUiState.Idle -> {
+                            Text(
+                                text = "Nové verze se automaticky kontrolují z GitHub Releases (martinxsin/gw15k-et).",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        UpdateUiState.Checking -> {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                                Text("Kontroluji nové verze na GitHubu…", style = MaterialTheme.typography.bodySmall)
+                            }
+                        }
+                        is UpdateUiState.UpToDate -> {
+                            Text(
+                                text = "Máte nejnovější dostupnou verzi (v${upd.latestVersion}).",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.primary,
+                            )
+                        }
+                        is UpdateUiState.Error -> {
+                            Text(
+                                text = "Kontrola se nezdařila: ${upd.message}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.error,
+                            )
+                        }
+                        is UpdateUiState.Available -> {
+                            val sizeMb = upd.release.apkSizeBytes / (1024.0 * 1024.0)
+                            Text(
+                                text = "Dostupná nová verze ${upd.release.tagName}" +
+                                    if (sizeMb > 0.1) " (%.1f MB)".format(java.util.Locale("cs", "CZ"), sizeMb) else "",
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.primary,
+                            )
+                            if (upd.release.releaseNotes.isNotBlank()) {
+                                Text(
+                                    text = upd.release.releaseNotes.take(360),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            Button(
+                                onClick = { onDownloadUpdate(upd.release) },
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Text("Stáhnout a nainstalovat ${upd.release.tagName}")
+                            }
+                        }
+                        is UpdateUiState.Downloading -> {
+                            val pct = (upd.progressFraction * 100).roundToInt()
+                            val dlMb = upd.downloadedBytes / (1024.0 * 1024.0)
+                            val totMb = upd.totalBytes / (1024.0 * 1024.0)
+                            Text(
+                                text = "Stahuji ${upd.release.tagName}… $pct % (%.1f / %.1f MB)".format(
+                                    java.util.Locale("cs", "CZ"),
+                                    dlMb,
+                                    totMb,
+                                ),
+                                style = MaterialTheme.typography.bodySmall,
+                            )
+                            LinearProgressIndicator(
+                                progress = { upd.progressFraction },
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        }
+                        is UpdateUiState.ReadyToInstall -> {
+                            Text(
+                                text = if (upd.needsPermissionHint) {
+                                    "Povolte v nastavení Androidu „Instalovat neznámé aplikace“ pro GW15K-ET a pak klepněte níže."
+                                } else {
+                                    "Aktualizace ${upd.release.tagName} je stažená a připravená k instalaci."
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.primary,
+                            )
+                            Button(
+                                onClick = onInstallUpdate,
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Text("Instalovat ${upd.release.tagName}")
+                            }
+                        }
+                    }
+
+                    OutlinedButton(
+                        onClick = onCheckForUpdates,
+                        enabled = uiState.updateState !is UpdateUiState.Checking &&
+                            uiState.updateState !is UpdateUiState.Downloading,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text("Zkontrolovat aktualizace")
+                    }
+                }
+            }
         }
     }
 }

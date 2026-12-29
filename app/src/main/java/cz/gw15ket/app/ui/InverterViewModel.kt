@@ -3,15 +3,20 @@ package cz.gw15ket.app.ui
 import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import cz.gw15ket.app.BuildConfig
 import cz.gw15ket.app.data.AppPreferencesRepository
 import cz.gw15ket.app.data.AppSettings
+import cz.gw15ket.app.data.AppUpdater
 import cz.gw15ket.app.data.BackgroundSamplerJobService
 import cz.gw15ket.app.data.GeoLocationResult
 import cz.gw15ket.app.data.HistorySample
+import cz.gw15ket.app.data.InstallLaunchResult
+import cz.gw15ket.app.data.ReleaseInfo
 import cz.gw15ket.app.data.SolarForecastClient
 import cz.gw15ket.app.data.SolarForecastResult
 import cz.gw15ket.app.data.TelemetryHistoryStore
 import cz.gw15ket.app.data.ThemePreference
+import cz.gw15ket.app.data.UpdateCheckResult
 import cz.gw15ket.app.protocol.DemoGoodWeClient
 import cz.gw15ket.app.protocol.DiscoveredInverter
 import cz.gw15ket.app.protocol.EcoModeSlot
@@ -32,6 +37,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.File
 import java.time.LocalDate
 import java.util.Locale
 
@@ -41,6 +47,25 @@ enum class ConnectionState(val labelCz: String) {
     CONNECTED("Připojeno"),
     ERROR("Chyba spojení"),
     NOT_CONFIGURED("Nenastaveno"),
+}
+
+sealed interface UpdateUiState {
+    data object Idle : UpdateUiState
+    data object Checking : UpdateUiState
+    data class UpToDate(val latestVersion: String) : UpdateUiState
+    data class Available(val release: ReleaseInfo) : UpdateUiState
+    data class Downloading(
+        val release: ReleaseInfo,
+        val progressFraction: Float,
+        val downloadedBytes: Long,
+        val totalBytes: Long,
+    ) : UpdateUiState
+    data class ReadyToInstall(
+        val release: ReleaseInfo,
+        val apkFile: File,
+        val needsPermissionHint: Boolean = false,
+    ) : UpdateUiState
+    data class Error(val message: String) : UpdateUiState
 }
 
 data class InverterUiState(
@@ -64,6 +89,8 @@ data class InverterUiState(
     val selectedHistoryDate: LocalDate = LocalDate.now(),
     val availableHistoryDates: List<LocalDate> = listOf(LocalDate.now()),
     val historySamples: List<HistorySample> = emptyList(),
+    // In-app updater state
+    val updateState: UpdateUiState = UpdateUiState.Idle,
 )
 
 class InverterViewModel(application: Application) : AndroidViewModel(application) {
@@ -104,6 +131,8 @@ class InverterViewModel(application: Application) : AndroidViewModel(application
                     }
                 }
         }
+        // Silently check GitHub Releases once on startup
+        checkForUpdates(silent = true)
     }
 
     private fun reconnectAndStartPolling(settings: AppSettings) {
@@ -607,6 +636,146 @@ class InverterViewModel(application: Application) : AndroidViewModel(application
                         snackbarMessage = "Vyhledávání selhalo: ${ex.message}",
                     )
                 }
+            }
+        }
+    }
+
+    fun checkForUpdates(silent: Boolean = false) {
+        if (_uiState.value.updateState is UpdateUiState.Downloading) return
+        viewModelScope.launch {
+            if (!silent) {
+                _uiState.update { it.copy(updateState = UpdateUiState.Checking) }
+            }
+            try {
+                when (val result = AppUpdater.checkForUpdate(BuildConfig.VERSION_NAME)) {
+                    is UpdateCheckResult.UpdateAvailable -> {
+                        _uiState.update {
+                            it.copy(
+                                updateState = UpdateUiState.Available(result.release),
+                                snackbarMessage = if (silent) {
+                                    null
+                                } else {
+                                    "Je dostupná nová verze ${result.release.tagName}!"
+                                },
+                            )
+                        }
+                    }
+                    is UpdateCheckResult.UpToDate -> {
+                        _uiState.update {
+                            it.copy(
+                                updateState = UpdateUiState.UpToDate(result.latestVersion),
+                                snackbarMessage = if (silent) {
+                                    null
+                                } else {
+                                    "Máte nejnovější verzi (v${result.currentVersion})."
+                                },
+                            )
+                        }
+                    }
+                    UpdateCheckResult.NoReleasesYet -> {
+                        _uiState.update {
+                            it.copy(
+                                updateState = if (silent) UpdateUiState.Idle else UpdateUiState.UpToDate(BuildConfig.VERSION_NAME),
+                                snackbarMessage = if (silent) null else "Na GitHubu zatím není publikována novější verze.",
+                            )
+                        }
+                    }
+                }
+            } catch (ex: Exception) {
+                if (!silent) {
+                    val msg = ex.message ?: "Nepodařilo se zkontrolovat aktualizace."
+                    _uiState.update {
+                        it.copy(
+                            updateState = UpdateUiState.Error(msg),
+                            snackbarMessage = "Kontrola aktualizací selhala: $msg",
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    fun downloadAndInstallUpdate(release: ReleaseInfo) {
+        if (_uiState.value.updateState is UpdateUiState.Downloading) return
+        viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    updateState = UpdateUiState.Downloading(
+                        release = release,
+                        progressFraction = 0f,
+                        downloadedBytes = 0L,
+                        totalBytes = release.apkSizeBytes,
+                    ),
+                )
+            }
+            try {
+                val apkFile = AppUpdater.downloadApk(
+                    context = getApplication(),
+                    release = release,
+                    onProgress = { downloaded, total ->
+                        val frac = if (total > 0L) (downloaded.toFloat() / total.toFloat()).coerceIn(0f, 1f) else 0f
+                        _uiState.update {
+                            it.copy(
+                                updateState = UpdateUiState.Downloading(
+                                    release = release,
+                                    progressFraction = frac,
+                                    downloadedBytes = downloaded,
+                                    totalBytes = total,
+                                ),
+                            )
+                        }
+                    },
+                )
+                val launchResult = AppUpdater.launchApkInstaller(getApplication(), apkFile)
+                val needsPerm = launchResult == InstallLaunchResult.NEEDS_PERMISSION
+                _uiState.update {
+                    it.copy(
+                        updateState = UpdateUiState.ReadyToInstall(
+                            release = release,
+                            apkFile = apkFile,
+                            needsPermissionHint = needsPerm,
+                        ),
+                        snackbarMessage = if (needsPerm) {
+                            "Povolte v nastavení Androidu instalaci neznámých aplikací pro GW15K-ET a pak klepněte na Instalovat."
+                        } else {
+                            "Instalátor aktualizace ${release.tagName} byl spuštěn."
+                        },
+                    )
+                }
+            } catch (ex: Exception) {
+                val msg = ex.message ?: "Stažení aktualizace selhalo."
+                _uiState.update {
+                    it.copy(
+                        updateState = UpdateUiState.Available(release),
+                        snackbarMessage = "Chyba stahování: $msg",
+                    )
+                }
+            }
+        }
+    }
+
+    fun installDownloadedApk() {
+        val ready = _uiState.value.updateState as? UpdateUiState.ReadyToInstall ?: return
+        if (!ready.apkFile.exists()) {
+            downloadAndInstallUpdate(ready.release)
+            return
+        }
+        try {
+            val result = AppUpdater.launchApkInstaller(getApplication(), ready.apkFile)
+            val needsPerm = result == InstallLaunchResult.NEEDS_PERMISSION
+            _uiState.update {
+                it.copy(
+                    updateState = ready.copy(needsPermissionHint = needsPerm),
+                    snackbarMessage = if (needsPerm) {
+                        "Povolte prosím instalaci z tohoto zdroje a vraťte se zpět."
+                    } else {
+                        "Spouštím instalátor verze ${ready.release.tagName}…"
+                    },
+                )
+            }
+        } catch (ex: Exception) {
+            _uiState.update {
+                it.copy(snackbarMessage = "Nepodařilo se otevřít instalátor: ${ex.message}")
             }
         }
     }
